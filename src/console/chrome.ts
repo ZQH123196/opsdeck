@@ -18,7 +18,6 @@ import { crc32 } from 'node:zlib'
 import { isAccountName } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import { requestJson } from '../util/http.js'
-import { sleep } from '../util/poll.js'
 
 import { CdpChannel } from './cdp-channel.js'
 import { assertSupportedPlatform, detectWsl, isNativeWindows, toWindowsPath, windowsLocalAppData } from './platform.js'
@@ -39,6 +38,17 @@ const STABLE_FLAGS = [
   '--no-default-browser-check',
   '--disable-session-crashed-bubble',
 ]
+
+/**
+ * 窗口创建在屏幕外。
+ *
+ * Chrome 没有「启动即最小化」的参数。窗口由 STARTUPINFO 决定初始状态，
+ * 而 Chrome 建好主窗口后会自己 Activate 一次，把最小化状态顶掉。
+ * 因此先让窗口长在屏幕外，再用 SetWindowPlacement 一次性设成
+ * 「最小化 + 屏幕内还原位置」：整个过程用户看不到窗口。
+ */
+const OFFSCREEN_POSITION = '--window-position=-32000,-32000'
+const DEFAULT_WINDOW_SIZE = '--window-size=1280,900'
 
 const PROFILE_ROOT_LEAF = 'opsdeck\\chrome-profiles'
 const BASE_PORT = 9333
@@ -88,6 +98,8 @@ export function buildLaunchArgs(profile: string, port: number, url: string, wsl 
     `--remote-debugging-address=${address}`,
     `--user-data-dir=${profile}`,
     ...STABLE_FLAGS,
+    OFFSCREEN_POSITION,
+    DEFAULT_WINDOW_SIZE,
     url,
   ]
 }
@@ -139,10 +151,7 @@ export async function ensureChrome(account: string, startUrl: string): Promise<C
   }
 
   const executable = resolveChromeExecutable()
-  launchMinimized(executable, buildLaunchArgs(expected, port, startUrl))
-  if (!(await waitCdp(debugBase))) {
-    throw new OpsdeckError('CHROME_START_FAILED', `Chrome 已启动，但 CDP 端口 ${port} 没有就绪。`, 2)
-  }
+  launchMinimized(executable, buildLaunchArgs(expected, port, startUrl), port)
   return { account, port, debugBase, profileDir: expected, launched: true }
 }
 
@@ -162,15 +171,6 @@ export async function closeChrome(account: string): Promise<boolean> {
     channel.close()
   }
   return true
-}
-
-export async function waitCdp(debugBase: string, timeoutMs = 30_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await probeCdp(debugBase)) return true
-    await sleep(250)
-  }
-  return false
 }
 
 /** 端口上的实例是不是本账号的 profile。读不到返回 null，不猜。 */
@@ -227,7 +227,13 @@ function normalizeDir(value: string): string {
   return value.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase()
 }
 
-function launchMinimized(executable: string, args: string[]): void {
+/**
+ * 启动 Chrome，并等到 CDP 端口就绪。
+ *
+ * 窗口不可见由启动脚本保证：窗口创建在屏幕外，CDP 就绪后一次性设成
+ * 「最小化 + 屏幕内还原位置」。脚本同时等 CDP 就绪，这里不再重复等待。
+ */
+function launchMinimized(executable: string, args: string[], port: number): void {
   const scriptPath = toWindowsPath(LAUNCH_SCRIPT)
   const argumentsJson = JSON.stringify(args)
   try {
@@ -244,6 +250,8 @@ function launchMinimized(executable: string, args: string[]): void {
         toWindowsPath(executable),
         '-ArgumentListJson',
         argumentsJson,
+        '-CdpPort',
+        String(port),
       ],
       {
         ...(isNativeWindows() ? {} : { cwd: '/mnt/c' }),

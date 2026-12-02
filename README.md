@@ -82,7 +82,9 @@ pnpm dev tui
 
 只支持 WSL2 加 Windows Chrome。其他平台启动即报错，退出码 2。
 
-原因：Chrome 的 user-data-dir 必须落 Windows 本地盘；文件输入要 Windows 路径；最小化启动靠 PowerShell。
+原因：Chrome 的 user-data-dir 必须落 Windows 本地盘；文件输入要 Windows 路径；窗口控制靠 PowerShell 与 Win32。
+
+专用 Chrome 的窗口全程不可见。启动参数把窗口创建在屏幕外，CDP 就绪后再一次性设成「最小化 + 屏幕内还原位置」。用户看不到窗口弹出，需要时点任务栏打开即可。Chrome 没有「启动即最小化」的参数：它建好主窗口后会自己激活一次，把最小化状态顶掉。
 
 WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连到该端口的人可以完全控制这个专用 Chrome 的 profile。
 工具不导出 cookie、不写凭据文件，运行记录里的签名参数落盘前已脱敏；但端口暴露本身要由使用者自己控制。

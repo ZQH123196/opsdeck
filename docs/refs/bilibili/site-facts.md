@@ -53,7 +53,16 @@
 5. `api.bilibili.com` 的读数接口对 B 站子域回 `access-control-allow-origin` 与 `access-control-allow-credentials: true`。
 6. 读 JSON 用页面内 `fetch(url, { credentials: 'include' })`，不需要把标签页导航到接口地址。
 
-## 7. 已知不稳定
+## 7. 窗口状态
+
+1. Chrome 没有「启动即最小化」的命令行参数，`--start-minimized` 不存在。
+2. 窗口初始显示状态来自启动方的 `STARTUPINFO.wShowWindow`。
+3. Chrome 建好主窗口后会自己激活一次，覆盖掉最小化状态，实测约 23 毫秒后窗口以普通状态出现。
+4. `--window-position=-32000,-32000` 让窗口创建在屏幕外的位置，用户看不到。
+5. `SetWindowPlacement` 可一次调用同时设置 `showCmd = SW_SHOWMINIMIZED` 与 `rcNormalPosition`，得到「任务栏里最小化、点开在屏幕内」的状态。
+6. CDP 的 `/json/new` 会把新标签页切到前台，连带还原最小化的窗口；`Target.createTarget` 带 `background: true` 不会。
+
+## 8. 已知不稳定
 
 1. 可见范围点击有竞态，偶发第一次不生效，用例里做了重试。
 2. 视频页评论区第一次导航偶发加载不出来，重开会话即可。
