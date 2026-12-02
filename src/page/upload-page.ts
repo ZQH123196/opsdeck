@@ -15,6 +15,9 @@ import { sleep } from '../util/poll.js'
 
 import {
   CREATION_DECLARATION_ITEMS,
+  COVER_EMPTY,
+  COVER_IMAGE,
+  COVER_INPUT,
   DESCRIPTION_EDITOR,
   PARTITION_ITEMS,
   PARTITION_CONTROLLER,
@@ -106,6 +109,11 @@ const JS_OPEN_PARTITION_PANEL = `(() => {
   const vm = document.querySelector('.select-container');
   if (!vm || !vm.__vue__) return null;
   return Boolean(vm.__vue__.$data.dropComp);
+})()`
+
+const JS_COVER_EDITOR_OPEN = `(() => {
+  const el = document.querySelector('.cover-editor');
+  return Boolean(el && el.getBoundingClientRect().height > 0);
 })()`
 
 export interface FormSnapshot {
@@ -303,8 +311,6 @@ export class UploadPage {
     throw fieldWriteError('标签删不干净，站点一直在补推荐标签。')
   }
 
-  // ---------- 视频上传 ----------
-
   // ---------- 选择字段 ----------
 
   /** 创作声明。选项由页面给出，不在选项里就是配置错。 */
@@ -394,6 +400,96 @@ export class UploadPage {
       throw fieldWriteError(`可见范围回读不一致：期望 ${visibility}，实际 ${after.visibility ?? '空'}`)
     }
   }
+
+  // ---------- 封面 ----------
+
+  async coverEditorOpen(): Promise<boolean> {
+    return (await this.channel.evaluate(JS_COVER_EDITOR_OPEN)) === true
+  }
+
+  /** 上传封面。已经有封面时不动手，直接返回现有地址。 */
+  async setCover(windowsPath: string): Promise<string> {
+    const state = await this.snapshot()
+    if (state.coverUrl !== null && state.coverUrl !== '') {
+      return state.coverUrl
+    }
+    return await this.uploadCover(windowsPath, COVER_EMPTY)
+  }
+
+  /** 替换已有封面。入口是封面块自身。 */
+  async replaceCover(windowsPath: string): Promise<string> {
+    return await this.uploadCover(windowsPath, COVER_IMAGE)
+  }
+
+  /**
+   * 封面弹窗是三步向导：选图、裁 4:3、同步 16:9。
+   * 「完成」至少要点两次：第一次触发同步询问，同步完再点一次才关窗。
+   */
+  private async uploadCover(windowsPath: string, opener: string): Promise<string> {
+    const opened = await this.channel.evaluate(`(() => {
+  const el = document.querySelector(${JSON.stringify(opener)});
+  if (!el) return false;
+  el.click();
+  return true;
+})()`)
+    if (opened !== true) {
+      throw fieldWriteError(`找不到封面入口：${opener}`)
+    }
+    await sleep(1_800)
+    if (!(await this.channel.setFileInput(COVER_INPUT, [windowsPath]))) {
+      throw fieldWriteError('封面弹窗里找不到图片输入框。')
+    }
+    await sleep(2_500)
+    if (await this.clickDialogButton('确定', 3_000)) {
+      await sleep(1_500)
+    }
+    for (let round = 0; round < 3; round += 1) {
+      if (!(await this.coverEditorOpen())) break
+      if (!(await this.clickDialogButton('完成', 8_000))) {
+        throw fieldWriteError('封面弹窗里点不到「完成」。')
+      }
+      await sleep(1_200)
+      await this.clickDialogButton('确认同步', 2_000)
+      await sleep(1_200)
+    }
+    await sleep(2_000)
+    if (await this.coverEditorOpen()) {
+      throw fieldWriteError('封面弹窗没有关掉。')
+    }
+    const state = await this.snapshot()
+    if (state.coverUrl === null || state.coverUrl === '') {
+      throw fieldWriteError('封面没有落到表单上。')
+    }
+    return state.coverUrl
+  }
+
+  /**
+   * 点可见的按钮。只认没有子节点的元素，且自身或父级的类名带 button 或 btn。
+   * 站点按钮的类名不统一，只看自身会漏。
+   */
+  private async clickDialogButton(label: string, timeoutMs = 15_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const clicked = await this.channel.evaluate(`(() => {
+  const target = ${JSON.stringify(label)};
+  for (const el of document.querySelectorAll('*')) {
+    if ((el.innerText || '').trim() !== target) continue;
+    if (el.children.length > 0) continue;
+    const clue = String(el.className || '') + ' ' + String((el.parentElement && el.parentElement.className) || '');
+    if (!/button|btn/i.test(clue)) continue;
+    if (el.getBoundingClientRect().width <= 0) continue;
+    el.click();
+    return true;
+  }
+  return false;
+})()`)
+      if (clicked === true) return true
+      await sleep(500)
+    }
+    return false
+  }
+
+  // ---------- 视频上传 ----------
 
   /** 把 Windows 侧的视频文件塞进上传控件。 */
   async attachVideo(windowsPath: string): Promise<void> {

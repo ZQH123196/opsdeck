@@ -43,6 +43,11 @@ try {
   console.log('标签 ok')
   await page.setVisibility('self')
   console.log('可见范围 ok')
+  const coverPath = process.argv[3]
+  if (coverPath) {
+    const coverUrl = await page.setCover(stageFileForBrowser(coverPath))
+    console.log(`封面 ok：${coverUrl}`)
+  }
 
   const snapshot = await page.snapshot()
   console.log(JSON.stringify(snapshot, null, 2))
