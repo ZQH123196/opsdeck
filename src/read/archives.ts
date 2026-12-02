@@ -6,8 +6,11 @@
  */
 
 import type { CdpChannel } from '../console/cdp-channel.js'
+import { ensureChrome } from '../console/chrome.js'
+import { closeTab, openTab } from '../console/tabs.js'
 import { OpsdeckError } from '../errors.js'
 import { ARCHIVE_MANAGER_URL, ARCHIVE_QUERY } from '../page/selectors.js'
+import { SITE_HOME_URL } from '../page/site.js'
 import { sleep } from '../util/poll.js'
 
 export interface ArchiveRow {
@@ -81,4 +84,16 @@ export async function awaitBvid(
     await sleep(5_000)
   }
   return null
+}
+
+/** 给只读命令用：自己开一个标签页读作品列表。 */
+export async function readArchivesForAccount(account: string): Promise<ArchiveRow[]> {
+  const handle = await ensureChrome(account, SITE_HOME_URL)
+  const tab = await openTab(handle.debugBase, SITE_HOME_URL)
+  try {
+    return await readArchives(tab.channel)
+  } finally {
+    tab.channel.close()
+    await closeTab(handle.debugBase, tab.targetId)
+  }
 }

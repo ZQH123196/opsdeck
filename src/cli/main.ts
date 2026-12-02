@@ -17,6 +17,7 @@ import { registerEditCommands } from './commands/edit.js'
 import { registerCommentCommands } from './commands/comment.js'
 import { registerReplyCommands } from './commands/reply.js'
 import { registerReadCommands } from './commands/read.js'
+import { registerTuiCommand } from './commands/tui.js'
 import { DEFAULT_ACCOUNT } from './options.js'
 import { printLine } from './output.js'
 
@@ -39,6 +40,7 @@ registerEditCommands(program)
 registerCommentCommands(program)
 registerReplyCommands(program)
 registerReadCommands(program)
+registerTuiCommand(program)
 
 try {
   await program.parseAsync(process.argv)
