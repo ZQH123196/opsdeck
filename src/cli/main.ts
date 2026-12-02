@@ -15,6 +15,7 @@ import { registerSessionCommands } from './commands/session.js'
 import { registerPublishCommands } from './commands/publish.js'
 import { registerEditCommands } from './commands/edit.js'
 import { registerCommentCommands } from './commands/comment.js'
+import { registerReplyCommands } from './commands/reply.js'
 import { DEFAULT_ACCOUNT } from './options.js'
 import { printLine } from './output.js'
 
@@ -35,6 +36,7 @@ registerSessionCommands(program)
 registerPublishCommands(program)
 registerEditCommands(program)
 registerCommentCommands(program)
+registerReplyCommands(program)
 
 try {
   await program.parseAsync(process.argv)
