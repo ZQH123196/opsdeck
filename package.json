@@ -1,0 +1,41 @@
+{
+  "name": "@trans/opsdeck",
+  "version": "0.1.0-dev.0",
+  "description": "agent 运营工具箱：按投稿配置驱动专用 Chrome，完成投稿、编辑、评论与只读采集。",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "opsdeck": "dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "profiles",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx src/cli/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "vitest run -c vitest.e2e.config.ts"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.10"
+  }
+}

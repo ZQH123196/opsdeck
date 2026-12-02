@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+
+# 本机运行产物。状态目录默认在用户主目录，这里兜底挡住手滑写进仓库的情况。
+.opsdeck/
+*.log
+
+# 本地施工区与临时产物。不入版本库。
+.scratch/
+.tmp/
