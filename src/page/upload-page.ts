@@ -21,6 +21,8 @@ import {
   DESCRIPTION_EDITOR,
   PARTITION_ITEMS,
   PARTITION_CONTROLLER,
+  SCHEDULE_SECTION,
+  SCHEDULE_SWITCH,
   TAG_CHIPS,
   TAG_INPUT,
   TITLE_INPUT,
@@ -29,6 +31,7 @@ import {
   VISIBILITY_CONTAINER,
   VISIBILITY_LABELS,
 } from './selectors.js'
+import { formatEpochSeconds } from '../util/time.js'
 
 const JS_FIND_FORM = `
   const form = [...document.querySelectorAll('*')].map(e => e.__vue__)
@@ -487,6 +490,56 @@ export class UploadPage {
       await sleep(500)
     }
     return false
+  }
+
+  // ---------- 定时发布 ----------
+
+  /** 定时开关当前是否打开。读不到开关就报错，不猜。 */
+  async scheduleSwitchActive(): Promise<boolean> {
+    const active = await this.channel.evaluate(`(() => {
+  const el = document.querySelector(${JSON.stringify(SCHEDULE_SWITCH)});
+  return el ? String(el.className).includes('active') : null;
+})()`)
+    if (active === null || active === undefined) {
+      throw fieldWriteError('找不到定时发布开关。')
+    }
+    return active === true
+  }
+
+  /**
+   * 设置定时发布。传 null 表示取消定时。
+   * 时间走表单的秒级时间戳，写完回读页面上的时间文本。
+   */
+  async setSchedule(unixSeconds: number | null): Promise<void> {
+    const active = await this.scheduleSwitchActive()
+    if (unixSeconds === null) {
+      if (active) {
+        await this.channel.evaluate(`document.querySelector(${JSON.stringify(SCHEDULE_SWITCH)}).click()`)
+        await sleep(600)
+      }
+      return
+    }
+    if (!active) {
+      await this.channel.evaluate(`document.querySelector(${JSON.stringify(SCHEDULE_SWITCH)}).click()`)
+      await sleep(1_000)
+    }
+    const applied = await this.channel.evaluate(`(() => {${JS_FIND_FORM}
+  if (!form) return false;
+  form.dtime = ${Math.trunc(unixSeconds)};
+  return true;
+})()`)
+    if (applied !== true) {
+      throw fieldWriteError('写不进定时发布时间。')
+    }
+    await sleep(800)
+    const expected = formatEpochSeconds(unixSeconds)
+    const text = await this.channel.evaluate(`(() => {
+  const el = document.querySelector(${JSON.stringify(SCHEDULE_SECTION)});
+  return el ? el.innerText.replace(/\\s+/g, ' ') : '';
+})()`)
+    if (typeof text !== 'string' || !text.includes(expected)) {
+      throw fieldWriteError(`定时发布时间没落到页面：期望 ${expected}，区域文本 ${JSON.stringify(String(text))}`)
+    }
   }
 
   // ---------- 视频上传 ----------

@@ -48,6 +48,9 @@ try {
     const coverUrl = await page.setCover(stageFileForBrowser(coverPath))
     console.log(`封面 ok：${coverUrl}`)
   }
+  const scheduleAt = Math.floor(Date.now() / 1000) + 3600
+  await page.setSchedule(scheduleAt)
+  console.log(`定时 ok：${new Date(scheduleAt * 1000).toISOString()}`)
 
   const snapshot = await page.snapshot()
   console.log(JSON.stringify(snapshot, null, 2))
