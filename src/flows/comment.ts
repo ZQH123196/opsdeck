@@ -7,6 +7,7 @@
 
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
+import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { isOpsdeckError, OpsdeckError } from '../errors.js'
@@ -45,6 +46,9 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
   const { bvid, account = DEFAULT_ACCOUNT, text, readOnly = false, pin = false, pinMatch, deleteMatch, keepPage = false } = options
   if (!readOnly && deleteMatch === undefined && pinMatch === undefined && (text === undefined || text.trim() === '')) {
     throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
+  }
+  if (text !== undefined && text.trim() !== '') {
+    assertPublicTextAllowed(text)
   }
 
   const startedAtMilliseconds = Date.now()

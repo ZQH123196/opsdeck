@@ -6,6 +6,7 @@
 
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
+import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { isOpsdeckError, OpsdeckError } from '../errors.js'
@@ -39,6 +40,7 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
   if (text.trim() === '') {
     throw new OpsdeckError('CONFIG_INVALID', '回复内容不能为空。', 2)
   }
+  assertPublicTextAllowed(text)
   const startedAtMilliseconds = Date.now()
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)

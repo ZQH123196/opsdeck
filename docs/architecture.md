@@ -29,3 +29,4 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 | `docs/page-model.md` | 页面模型的字段与选择器 |
 | `docs/publish-config.md` | 投稿配置字段表 |
 | `docs/refs/bilibili/` | 站点实测事实 |
+| `docs/content-policy.md` | 公开文字硬约束 |

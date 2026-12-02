@@ -90,6 +90,8 @@ opsdeck comment <bvid> [--text <正文>] [--read]
 
 删除与置顶只认第一个匹配。匹配不到退 2：需要人工确认评论是否已不在。
 
+`--text` 会先过公开文字策略：只谈作品，不谈账号自己。命中禁用词退 2，不打开浏览器。见 `docs/content-policy.md`。
+
 ### 2.7 `reply`
 
 在指定评论下回复。回复对象按正文片段匹配。
@@ -97,6 +99,8 @@ opsdeck comment <bvid> [--text <正文>] [--read]
 ```
 opsdeck reply <bvid> --match <片段> --text <正文>
 ```
+
+正文同样先过公开文字策略。
 
 ### 2.8 `video`
 
