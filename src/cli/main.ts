@@ -13,6 +13,7 @@ import { isOpsdeckError } from '../errors.js'
 
 import { registerSessionCommands } from './commands/session.js'
 import { registerPublishCommands } from './commands/publish.js'
+import { registerEditCommands } from './commands/edit.js'
 import { DEFAULT_ACCOUNT } from './options.js'
 import { printLine } from './output.js'
 
@@ -31,6 +32,7 @@ program
 
 registerSessionCommands(program)
 registerPublishCommands(program)
+registerEditCommands(program)
 
 try {
   await program.parseAsync(process.argv)
