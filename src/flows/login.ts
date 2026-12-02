@@ -3,6 +3,7 @@
  *
  * 登录态只有一个来源：专用 Chrome 的 profile。工具不导出 cookie，不写凭据文件。
  * 判据是导航接口返回 isLogin。cookie 出现只算「可能登录了」，还要问一次接口。
+ * 读接口靠页面内 fetch，标签页始终停在真实页面，不导航到接口地址。
  */
 
 import type { ChromeHandle } from '../console/chrome.js'
@@ -10,7 +11,7 @@ import { ensureChrome } from '../console/chrome.js'
 import { closeTab, minimizeWindow, openExistingPage, openTab, restoreWindow } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
-import { readJsonByNavigation } from '../read/raw.js'
+import { isBilibiliOrigin, readJsonInPage, readPageOrigin, waitForBilibiliPage } from '../read/read-json.js'
 import { sleep } from '../util/poll.js'
 
 export interface LoginState {
@@ -26,8 +27,15 @@ interface NavPayload {
   data: Record<string, unknown>
 }
 
-export async function readLoginState(channel: Parameters<typeof readJsonByNavigation>[0]): Promise<LoginState> {
-  const payload = await readJsonByNavigation<NavPayload>(channel, NAV_ENDPOINT)
+/** 页面必须在 B 站域名下，页面内 fetch 才带得上 cookie。 */
+async function ensureSitePage(channel: Parameters<typeof readJsonInPage>[0]): Promise<void> {
+  if (isBilibiliOrigin(await readPageOrigin(channel))) return
+  await channel.navigate(SITE_HOME_URL)
+  await waitForBilibiliPage(channel)
+}
+
+export async function readLoginState(channel: Parameters<typeof readJsonInPage>[0]): Promise<LoginState> {
+  const payload = await readJsonInPage<NavPayload>(channel, NAV_ENDPOINT)
   const data = payload.data ?? {}
   return {
     loggedIn: data['isLogin'] === true,
@@ -38,7 +46,7 @@ export async function readLoginState(channel: Parameters<typeof readJsonByNaviga
 }
 
 /** 只看 cookie 是否出现。不导航：等人登录时页面必须留在登录页。 */
-export async function hasLoginCookies(channel: Parameters<typeof readJsonByNavigation>[0]): Promise<boolean> {
+export async function hasLoginCookies(channel: Parameters<typeof readJsonInPage>[0]): Promise<boolean> {
   const cookies = await channel.cookies(COOKIE_PROBE_URL)
   const names = new Set(cookies.map((cookie) => cookie.name))
   return SESSION_COOKIE_NAMES.every((name) => names.has(name))
@@ -60,6 +68,7 @@ export async function checkLogin(account: string): Promise<LoginReport> {
   const tab = await openTab(handle.debugBase, SITE_HOME_URL)
   try {
     await tab.channel.waitReady(30_000)
+    await ensureSitePage(tab.channel)
     const state = await readLoginState(tab.channel)
     return { loggedIn: state.loggedIn, uname: state.uname, mid: state.mid, handle }
   } finally {
@@ -82,6 +91,7 @@ export async function ensureLoggedIn(account: string, options: EnsureLoggedInOpt
   const handle = await ensureChrome(account, SITE_HOME_URL)
   const tab = await openExistingPage(handle.debugBase, SITE_HOME_URL)
   try {
+    await ensureSitePage(tab.channel)
     let state = await readLoginState(tab.channel)
     if (!state.loggedIn) {
       await tab.channel.navigate(SITE_LOGIN_URL)
@@ -98,7 +108,7 @@ export async function ensureLoggedIn(account: string, options: EnsureLoggedInOpt
 }
 
 async function waitForLogin(
-  channel: Parameters<typeof readJsonByNavigation>[0],
+  channel: Parameters<typeof readJsonInPage>[0],
   tab: Awaited<ReturnType<typeof openExistingPage>>,
   timeoutMs: number,
 ): Promise<LoginState> {
@@ -106,7 +116,7 @@ async function waitForLogin(
   while (Date.now() < deadline) {
     await sleep(2_000)
     if (!(await hasLoginCookies(channel))) continue
-    // cookie 出现不等于有效：等 1 秒再问接口，别把人留在 JSON 页。
+    // cookie 出现不等于有效：等 1 秒再问接口。
     await sleep(1_000)
     const probe = await readLoginState(channel)
     if (probe.loggedIn) return probe

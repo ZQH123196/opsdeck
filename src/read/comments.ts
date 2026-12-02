@@ -1,14 +1,14 @@
 /**
  * 评论列表。
  *
- * 在作品页里用同源 fetch 取：cookie 由浏览器带，不需要签名。
+ * 在页面里 fetch 取：cookie 由浏览器带，不需要签名。
  * 先读作品详情拿 aid，评论接口要的是 aid 不是 BV 号。
  */
 
 import type { CdpChannel } from '../console/cdp-channel.js'
 import { OpsdeckError } from '../errors.js'
 
-import { readJsonByNavigation } from './raw.js'
+import { readJsonInPage } from './read-json.js'
 import { readVideo } from './video.js'
 
 const REPLY_ENDPOINT = 'https://api.bilibili.com/x/v2/reply?type=1&sort=2&ps='
@@ -36,8 +36,7 @@ export async function readComments(channel: CdpChannel, bvid: string, limit = 20
   if (video.aid === 0) {
     throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 没有 aid，读不了评论。`)
   }
-  // 评论接口直接导航读 JSON：cookie 由浏览器带，不需要签名。
-  const payload = await readJsonByNavigation<ReplyPayload>(
+  const payload = await readJsonInPage<ReplyPayload>(
     channel,
     `${REPLY_ENDPOINT}${limit}&oid=${video.aid}`,
   )

@@ -50,6 +50,8 @@
 2. 专用 Chrome 的 profile 必须落 Windows 本地盘。WSL 盘上的 LevelDB 会加锁失败。
 3. 本工具所有写操作都走浏览器界面，站点看到的是正常浏览器。
 4. 实测期间没有出现验证码、限流或风控提示。
+5. `api.bilibili.com` 的读数接口对 B 站子域回 `access-control-allow-origin` 与 `access-control-allow-credentials: true`。
+6. 读 JSON 用页面内 `fetch(url, { credentials: 'include' })`，不需要把标签页导航到接口地址。
 
 ## 7. 已知不稳定
 

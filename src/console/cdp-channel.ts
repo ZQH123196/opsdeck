@@ -147,11 +147,6 @@ export class CdpChannel {
     await this.waitReady(timeoutMs)
   }
 
-  async bodyText(): Promise<string> {
-    const text = await this.evaluate("document.body ? document.body.innerText : ''")
-    return typeof text === 'string' ? text : ''
-  }
-
   async cookies(url: string): Promise<CdpCookie[]> {
     const result = await this.send('Network.getCookies', { urls: [url] })
     const cookies = result['cookies']

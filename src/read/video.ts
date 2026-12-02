@@ -1,11 +1,12 @@
 /**
- * 作品详情。把标签页导航到详情接口读 JSON，不需要签名。
+ * 作品详情。在页面里 fetch 详情接口读 JSON，不需要签名。
  */
 
 import type { CdpChannel } from '../console/cdp-channel.js'
 import { OpsdeckError } from '../errors.js'
+import { numberOr0 } from '../util/number.js'
 
-import { readJsonByNavigation } from './raw.js'
+import { readJsonInPage } from './read-json.js'
 
 const VIEW_ENDPOINT = 'https://api.bilibili.com/x/web-interface/view?bvid='
 
@@ -38,7 +39,7 @@ interface ViewPayload {
 
 /** 读作品详情。接口返回非 0 时抛错。 */
 export async function readVideo(channel: CdpChannel, bvid: string): Promise<VideoDetail> {
-  const payload = await readJsonByNavigation<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)
+  const payload = await readJsonInPage<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)
   if (payload.code !== 0) {
     throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 读不到：code=${payload.code} ${payload.message}`)
   }
@@ -50,7 +51,7 @@ export async function probeVideo(
   channel: CdpChannel,
   bvid: string,
 ): Promise<{ ok: boolean; code: number; detail: VideoDetail | null }> {
-  const payload = await readJsonByNavigation<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)
+  const payload = await readJsonInPage<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)
   if (payload.code !== 0) {
     return { ok: false, code: payload.code, detail: null }
   }
@@ -77,8 +78,4 @@ function toDetail(data: Record<string, unknown>, fallbackBvid: string): VideoDet
       share: numberOr0(stat['share']),
     },
   }
-}
-
-function numberOr0(value: unknown): number {
-  return typeof value === 'number' ? value : 0
 }

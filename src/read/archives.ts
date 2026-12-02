@@ -1,7 +1,7 @@
 /**
  * 作品列表。
  *
- * 在投稿管理页里用同源 fetch 取，鉴权走页面自己的 cookie。
+ * 在投稿管理页里发 fetch 取，鉴权走页面自己的 cookie。
  * 站点不给签名接口的读路径，一律这么办。
  */
 
@@ -11,7 +11,10 @@ import { closeTab, openTab } from '../console/tabs.js'
 import { OpsdeckError } from '../errors.js'
 import { archiveListQuery, ARCHIVE_MANAGER_URL } from '../page/selectors.js'
 import { SITE_HOME_URL } from '../page/site.js'
+import { numberOr0 } from '../util/number.js'
 import { sleep } from '../util/poll.js'
+
+import { readJsonInPage } from './read-json.js'
 
 export interface ArchiveRow {
   bvid: string | null
@@ -30,38 +33,16 @@ export interface ArchiveRow {
 const ARCHIVE_PAGE_SIZE = 50
 const ARCHIVE_MAX_PAGES = 20
 
-const JS_ARCHIVES = (query: string): string => `(async () => {
-  const response = await fetch(${JSON.stringify(query)}, { credentials: 'include' });
-  const payload = await response.json();
-  if (payload.code !== 0) return { code: payload.code, message: payload.message };
-  const rows = ((payload.data || {}).arc_audits || []).map(item => {
-    const arc = item.Archive || {};
-    return {
-      bvid: arc.bvid || null,
-      aid: arc.aid || null,
-      title: arc.title || '',
-      state: arc.state,
-      stateDesc: arc.state_desc || '',
-      publishTime: arc.ptime || 0,
-      scheduleTime: arc.dtime || 0,
-      onlySelf: arc.is_only_self,
-      topicId: arc.tid === undefined ? null : arc.tid,
-      typeName: arc.tname || '',
-      view: arc.stat && typeof arc.stat.view === 'number' ? arc.stat.view : 0,
-    };
-  });
-  return { code: 0, rows };
-})()`
-
-interface ArchivePayload {
+interface ArchiveListPayload {
   code: number
   message?: string
-  rows?: ArchiveRow[]
+  data?: {
+    arc_audits?: Array<Record<string, unknown>>
+  }
 }
 
-/** 读作品列表。要求调用方已经在投稿管理域下，或者这里自己导航一次。 */
 export interface ReadArchivesOptions {
-  /** 是否先导航到创作中心。调用方已经在该域下时传 false。 */
+  /** 是否先导航到作品管理页。调用方已经在该页时传 false。 */
   navigate?: boolean
   /** 最多取多少条。默认取满全部分页。 */
   limit?: number
@@ -80,18 +61,40 @@ export async function readArchives(channel: CdpChannel, options: ReadArchivesOpt
   const collected: ArchiveRow[] = []
   const wanted = limit ?? Number.POSITIVE_INFINITY
   for (let page = 1; page <= ARCHIVE_MAX_PAGES; page += 1) {
-    const payload = (await channel.evaluate(JS_ARCHIVES(archiveListQuery(page, ARCHIVE_PAGE_SIZE)))) as ArchivePayload | null
-    if (payload === null || payload.code !== 0) {
-      if (page === 1) {
-        throw new OpsdeckError('READ_FAILED', `作品列表读取失败：${JSON.stringify(payload)}`)
-      }
-      break
+    const payload = await readJsonInPage<ArchiveListPayload>(channel, archiveListQuery(page, ARCHIVE_PAGE_SIZE))
+    if (payload.code !== 0) {
+      throw new OpsdeckError(
+        'READ_FAILED',
+        `作品列表第 ${page} 页读取失败：code=${payload.code} ${payload.message ?? ''}`,
+      )
     }
-    const rows = Array.isArray(payload.rows) ? payload.rows : []
+    const audits = payload.data?.arc_audits
+    const rows = Array.isArray(audits) ? audits.map(toArchiveRow) : []
     collected.push(...rows)
     if (rows.length < ARCHIVE_PAGE_SIZE || collected.length >= wanted) break
   }
   return collected.slice(0, wanted)
+}
+
+function toArchiveRow(item: Record<string, unknown>): ArchiveRow {
+  const arc = (item['Archive'] ?? {}) as Record<string, unknown>
+  const stat = (arc['stat'] ?? {}) as Record<string, unknown>
+  const bvid = arc['bvid']
+  const aid = arc['aid']
+  const tid = arc['tid']
+  return {
+    bvid: typeof bvid === 'string' ? bvid : null,
+    aid: typeof aid === 'number' ? aid : null,
+    title: typeof arc['title'] === 'string' ? arc['title'] : '',
+    state: numberOr0(arc['state']),
+    stateDesc: typeof arc['state_desc'] === 'string' ? arc['state_desc'] : '',
+    publishTime: numberOr0(arc['ptime']),
+    scheduleTime: numberOr0(arc['dtime']),
+    onlySelf: numberOr0(arc['is_only_self']),
+    topicId: typeof tid === 'number' ? tid : null,
+    typeName: typeof arc['tname'] === 'string' ? arc['tname'] : '',
+    view: numberOr0(stat['view']),
+  }
 }
 
 /** 等到指定作品出现在列表里。投稿后列表有延迟，不能靠标题比对。 */
