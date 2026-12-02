@@ -147,12 +147,19 @@ function firstLine(text: string): string {
   return text.split('\n')[0] ?? ''
 }
 
-/** 比较输入框里的文本与期望文本。忽略空白差异：换行、缩进都可能被编辑器改写。 */
-function sameText(actual: string, expected: string): boolean {
-  const normalize = (value: string): string => value.replace(/\s+/g, '')
-  const wanted = normalize(expected)
-  const got = normalize(actual)
+/**
+ * 比较输入框里的文本与期望文本。
+ * 编辑器会改写排版：换行变成段落、段落间插零宽字符。比对时把这些全部去掉。
+ */
+export function editorTextMatches(actual: string, expected: string): boolean {
+  const wanted = normalizeEditorText(expected)
+  const got = normalizeEditorText(actual)
   return wanted !== '' && got.includes(wanted)
+}
+
+/** 去掉空白与零宽字符。 */
+export function normalizeEditorText(value: string): string {
+  return value.replace(/[\s\u200b\u200c\u200d\ufeff]+/g, '')
 }
 
 /** 用第一行做短匹配片段。多行文本不能拿前 12 字当片段：会带上换行。 */
@@ -289,7 +296,7 @@ export class CommentBox {
     await this.typeMultiline(text)
     await sleep(800)
     const typed = String((await this.hit('focus'))['typed'] ?? '')
-    if (!sameText(typed, text)) {
+    if (!editorTextMatches(typed, text)) {
       throw new OpsdeckError('COMMENT_POST_FAILED', `评论没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
@@ -438,25 +445,33 @@ export class CommentBox {
     return (result ?? {}) as Record<string, unknown>
   }
 
-  /** 把指定评论设为置顶。置顶后重新加载，确认置顶标记落在目标评论上。 */
+  /** 这条评论现在是不是置顶。列表里出现「取消置顶」动作就是已置顶。 */
+  async isPinned(contains: string): Promise<boolean> {
+    const rows = await this.listTexts(Number.POSITIVE_INFINITY)
+    return rows.some((row) => row.includes(contains) && row.includes('取消置顶'))
+  }
+
+  /**
+   * 把指定评论设为置顶。
+   * 已置顶时直接返回：置顶是幂等操作，重复调用不该报错。
+   */
   async pin(contains: string): Promise<void> {
     if (this.bvid === null) {
       throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', '没有记录作品 BV 号。')
     }
+    if (await this.isPinned(contains)) return
     const result = await this.threadAction(contains, '设为置顶')
     if (result['ok'] !== true) {
       throw new OpsdeckError('HUMAN_REQUIRED', `置顶动作找不到：${JSON.stringify(result)}`, 2)
     }
     await sleep(2_000)
-    if (!(await this.confirmDialog())) {
-      throw new OpsdeckError('HUMAN_REQUIRED', '置顶确认弹窗里点不到确认按钮。', 2)
+    // 确认弹窗不一定出现：有的账号直接置顶。以回读为准，弹窗只当可选步骤。
+    if (await this.confirmDialog()) {
+      await sleep(2_000)
     }
-    await sleep(2_000)
     await this.open(this.bvid)
     await this.scrollToList()
-    const rows = await this.listTexts(Number.POSITIVE_INFINITY)
-    const pinned = rows.some((row) => row.includes(contains) && row.includes('取消置顶'))
-    if (!pinned) {
+    if (!(await this.isPinned(contains))) {
       throw new OpsdeckError('HUMAN_REQUIRED', `置顶没有生效：列表里没有「取消置顶」标记。`, 2)
     }
   }
@@ -603,7 +618,7 @@ export class CommentBox {
     await this.typeMultiline(text)
     await sleep(800)
     const typed = await this.replyTypedText(contains)
-    if (!sameText(typed, text)) {
+    if (!editorTextMatches(typed, text)) {
       throw new OpsdeckError('REPLY_POST_FAILED', `回复没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
