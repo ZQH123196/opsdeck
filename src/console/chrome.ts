@@ -1,0 +1,256 @@
+/**
+ * 专用 Chrome。
+ *
+ * 一个账号一个 user-data-dir，登录态只存在这个 profile 里。
+ * 工具不导出 cookie 到磁盘，也不写任何凭据文件。
+ *
+ * 三条硬约束：
+ * 1. profile 必须落 Windows 本地盘。WSL 盘上的 LevelDB 会加锁失败。
+ * 2. WSL 调 Windows Chrome 时，CDP 只监听 0.0.0.0。
+ * 3. 端口上已有实例时，先核对它的 user-data-dir，确认不是别人的浏览器。
+ */
+
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { crc32 } from 'node:zlib'
+
+import { OpsdeckError } from '../errors.js'
+import { requestJson } from '../util/http.js'
+
+import { CdpChannel, sleep } from './cdp-channel.js'
+import { assertSupportedPlatform, detectWsl, isNativeWindows, toWindowsPath, windowsLocalAppData } from './platform.js'
+
+const CHROME_CANDIDATES_WSL = [
+  '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe',
+  '/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+]
+
+const CHROME_CANDIDATES_WINDOWS = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+]
+
+/** 少了这几个开关，新 profile 会弹首次运行提示并抢前台。 */
+const STABLE_FLAGS = [
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-session-crashed-bubble',
+]
+
+const PROFILE_ROOT_LEAF = 'opsdeck\\chrome-profiles'
+const BASE_PORT = 9333
+const PORT_SPAN = 97
+const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const USER_DATA_DIR_PATTERN = /--user-data-dir=(?:"([^"]+)"|(\S+))/
+
+const LAUNCH_SCRIPT = fileURLToPath(new URL('../../scripts/launch-chrome-minimized.ps1', import.meta.url))
+
+export interface ChromeHandle {
+  account: string
+  port: number
+  debugBase: string
+  profileDir: string
+  launched: boolean
+}
+
+export function validateAccount(account: string): string {
+  if (!ACCOUNT_PATTERN.test(account)) {
+    throw new OpsdeckError(
+      'CONFIG_INVALID',
+      `账号名只允许小写字母、数字、下划线与连字符：${JSON.stringify(account)}`,
+      2,
+    )
+  }
+  return account
+}
+
+/** 账号的 profile 目录。必须是 Windows 路径。 */
+export function profileDir(account: string): string {
+  validateAccount(account)
+  return `${windowsLocalAppData()}\\${PROFILE_ROOT_LEAF}\\${account}`
+}
+
+/** 一个账号固定一个 CDP 端口，多账号可以同时开着。端口值改动会让已有实例失联。 */
+export function accountPort(account: string): number {
+  validateAccount(account)
+  return BASE_PORT + (crc32(Buffer.from(account, 'utf8')) % PORT_SPAN)
+}
+
+export function buildLaunchArgs(profile: string, port: number, url: string, wsl = detectWsl()): string[] {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`CDP 端口必须是 1-65535 的整数，当前值：${port}`)
+  }
+  const address = wsl ? '0.0.0.0' : '127.0.0.1'
+  return [
+    `--remote-debugging-port=${port}`,
+    `--remote-debugging-address=${address}`,
+    `--user-data-dir=${profile}`,
+    ...STABLE_FLAGS,
+    url,
+  ]
+}
+
+export function resolveChromeExecutable(): string {
+  const candidates = isNativeWindows() ? CHROME_CANDIDATES_WINDOWS : CHROME_CANDIDATES_WSL
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  throw new OpsdeckError('CHROME_NOT_FOUND', `找不到 Windows Chrome。已查找：\n${candidates.join('\n')}`)
+}
+
+export async function probeCdp(debugBase: string): Promise<boolean> {
+  try {
+    await requestJson<Record<string, unknown>>(`${debugBase}/json/version`, { timeoutMs: 2_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 保证本账号的专用 Chrome 在跑。窗口最小化，不抢前台。
+ * 端口上已有实例时只核对 profile，不重启。
+ */
+export async function ensureChrome(account: string, startUrl: string): Promise<ChromeHandle> {
+  assertSupportedPlatform()
+  const expected = profileDir(account)
+  const port = accountPort(account)
+  const debugBase = `http://127.0.0.1:${port}`
+
+  if (await probeCdp(debugBase)) {
+    const verdict = await verifyProfile(debugBase, expected)
+    if (verdict === false) {
+      throw new OpsdeckError(
+        'PORT_OCCUPIED_BY_OTHER',
+        `端口 ${port} 上的 Chrome 不是账号 ${account} 的 profile。\n期望：${expected}\n先关掉那个 Chrome，或改用 --account 指定账号。`,
+      )
+    }
+    if (verdict === null) {
+      throw new OpsdeckError(
+        'PORT_OCCUPIED_BY_OTHER',
+        `端口 ${port} 上有 Chrome，但读不到它的 user-data-dir。\n为免动到别人的浏览器，拒绝接入。先关掉它再重试。`,
+      )
+    }
+    return { account, port, debugBase, profileDir: expected, launched: false }
+  }
+
+  const executable = resolveChromeExecutable()
+  launchMinimized(executable, buildLaunchArgs(expected, port, startUrl))
+  if (!(await waitCdp(debugBase))) {
+    throw new OpsdeckError('CHROME_START_FAILED', `Chrome 已启动，但 CDP 端口 ${port} 没有就绪。`)
+  }
+  return { account, port, debugBase, profileDir: expected, launched: true }
+}
+
+export async function closeChrome(account: string): Promise<boolean> {
+  const port = accountPort(account)
+  const debugBase = `http://127.0.0.1:${port}`
+  if (!(await probeCdp(debugBase))) return false
+  const info = await requestJson<{ webSocketDebuggerUrl?: string }>(`${debugBase}/json/version`, { timeoutMs: 5_000 })
+  const webSocketDebuggerUrl = info.webSocketDebuggerUrl
+  if (!webSocketDebuggerUrl) return false
+  const channel = await CdpChannel.connect(webSocketDebuggerUrl, 5_000)
+  try {
+    await channel.send('Browser.close', {}, 5_000)
+  } catch {
+    // 关闭动作会把连接一起带走，这里不看结果。
+  } finally {
+    channel.close()
+  }
+  return true
+}
+
+export async function waitCdp(debugBase: string, timeoutMs = 30_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await probeCdp(debugBase)) return true
+    await sleep(250)
+  }
+  return false
+}
+
+/** 端口上的实例是不是本账号的 profile。读不到返回 null，不猜。 */
+export async function verifyProfile(debugBase: string, expected: string): Promise<boolean | null> {
+  const processId = await readBrowserPid(debugBase)
+  if (processId === null) return null
+  const commandLine = readProcessCommandLine(processId)
+  if (commandLine === null) return null
+  const actual = readUserDataDirFromCommandLine(commandLine)
+  if (actual === null) return null
+  return normalizeDir(actual) === normalizeDir(expected)
+}
+
+async function readBrowserPid(debugBase: string): Promise<number | null> {
+  const info = await requestJson<{ webSocketDebuggerUrl?: string }>(`${debugBase}/json/version`, { timeoutMs: 5_000 })
+  const webSocketDebuggerUrl = info.webSocketDebuggerUrl
+  if (!webSocketDebuggerUrl) return null
+  const channel = await CdpChannel.connect(webSocketDebuggerUrl, 5_000)
+  try {
+    const result = await channel.send('SystemInfo.getProcessInfo', {}, 5_000)
+    const processInfo = result['processInfo']
+    if (!Array.isArray(processInfo)) return null
+    for (const entry of processInfo as Array<Record<string, unknown>>) {
+      if (entry['type'] === 'browser' && typeof entry['id'] === 'number') {
+        return entry['id']
+      }
+    }
+    return null
+  } finally {
+    channel.close()
+  }
+}
+
+function readProcessCommandLine(processId: number): string | null {
+  const script = `(Get-CimInstance Win32_Process -Filter 'ProcessId=${processId}').CommandLine`
+  const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    ...(isNativeWindows() ? {} : { cwd: '/mnt/c' }),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 30_000,
+  })
+  const value = output.replaceAll('\r', '').trim()
+  return value === '' ? null : value
+}
+
+function readUserDataDirFromCommandLine(commandLine: string): string | null {
+  const match = USER_DATA_DIR_PATTERN.exec(commandLine)
+  if (!match) return null
+  const value = match[1] ?? match[2] ?? ''
+  return value.replace(/\\+$/, '')
+}
+
+function normalizeDir(value: string): string {
+  return value.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+function launchMinimized(executable: string, args: string[]): void {
+  const scriptPath = toWindowsPath(LAUNCH_SCRIPT)
+  const argumentsJson = JSON.stringify(args)
+  try {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+        '-ExecutablePath',
+        toWindowsPath(executable),
+        '-ArgumentListJson',
+        argumentsJson,
+      ],
+      {
+        ...(isNativeWindows() ? {} : { cwd: '/mnt/c' }),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 90_000,
+      },
+    )
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new OpsdeckError('CHROME_START_FAILED', `Windows 侧启动 Chrome 失败：${detail}`)
+  }
+}
