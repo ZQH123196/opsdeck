@@ -7,12 +7,10 @@
 
 export const UPLOAD_PAGE_URL = 'https://member.bilibili.com/platform/upload/video/frame'
 export const ARCHIVE_MANAGER_URL = 'https://member.bilibili.com/platform/upload-manager/article'
-export const ARCHIVE_LIST_ENDPOINT = 'https://member.bilibili.com/platform/upload-manager/ep'
 
 export const EDIT_PAGE_URL_TEMPLATE =
   'https://member.bilibili.com/platform/upload/video/frame?type=edit&bvid={bvid}&aid={aid}'
 
-// 投稿页
 export const VIDEO_FILE_INPUT = '.bcc-upload-wrapper input[type=file]'
 export const TITLE_INPUT = 'input[placeholder="请输入稿件标题"]'
 export const TAG_INPUT = 'input[placeholder="按回车键Enter创建标签"]'
@@ -36,6 +34,7 @@ export const VISIBILITY_LABELS = {
   self: '仅自己可见',
 } as const
 
-/** 站点内部的分区标识。页面上的名字与站点分区 ID 不是一回事。 */
-export const ARCHIVE_QUERY =
-  '/x/web/archives?status=is_pubing,pubed,not_pubed&pn=1&ps=6&coop=1&interactive=1'
+/** 作品列表查询。分页由读层拼页码，别在这里写死单页条数。 */
+export function archiveListQuery(page: number, pageSize: number): string {
+  return `/x/web/archives?status=is_pubing,pubed,not_pubed&pn=${page}&ps=${pageSize}&coop=1&interactive=1`
+}

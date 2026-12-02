@@ -3,6 +3,7 @@
 import type { Command } from 'commander'
 
 import { runComment } from '../../flows/comment.js'
+import { firstLineOf } from '../../page/comment-box.js'
 import { DEFAULT_ACCOUNT, type GlobalOptions } from '../options.js'
 import { formatFields, printJson, printLine } from '../output.js'
 

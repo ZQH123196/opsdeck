@@ -9,9 +9,10 @@ import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
-import { OpsdeckError } from '../errors.js'
+import { configError, humanRequiredError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
 import { UploadPage } from '../page/upload-page.js'
+import { requireLogin } from './login.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { awaitBvid } from '../read/archives.js'
@@ -30,6 +31,8 @@ export interface SubmitCapture {
   method: string
   postData: string
   bvid: string | null
+  code: number | null
+  message: string | null
 }
 
 export interface PublishUpload {
@@ -62,6 +65,9 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   const startedAtMilliseconds = Date.now()
   const startedAt = beijingNowIso(startedAtMilliseconds)
 
+  // 没有登录态就退 2，别等到页面读不出来才报一个可重试的 1。
+  await requireLogin(config.account)
+
   const handle = await ensureChrome(config.account, SITE_HOME_URL)
   const tab = await openTab(handle.debugBase, 'about:blank')
   const record: PublishRecord = {
@@ -86,6 +92,16 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
     const openStarted = Date.now()
     const page = await UploadPage.open(tab.channel)
     record.steps.push({ field: 'open-upload-page', seconds: secondsSince(openStarted) })
+
+    // 先核对分区与创作声明在页面选项内，再传视频。取值不合法时零副作用。
+    const partitions = await page.partitionOptions()
+    if (!partitions.includes(config.partition)) {
+      throw configError(`分区里没有「${config.partition}」。可选 ${partitions.join('、')}`)
+    }
+    const declarations = await page.declarationOptions()
+    if (!declarations.includes(config.declaration)) {
+      throw configError(`创作声明里没有「${config.declaration}」。可选 ${declarations.join('、')}`)
+    }
 
     const videoPath = config.videos[0]
     if (videoPath === undefined) {
@@ -134,14 +150,13 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
     record.submitResult = await page.waitSubmitResult()
 
     const bvid = record.submitCapture.bvid ?? record.submitResult.bvid
-    if (bvid !== null) {
-      record.postCheck = await awaitBvid(tab.channel, bvid)
-      record.bvid = bvid
-    } else {
-      record.postCheck = null
-    }
+    record.postCheck = bvid === null ? null : await awaitBvid(tab.channel, bvid)
+    record.bvid = bvid
     if (record.bvid === null) {
-      throw new OpsdeckError('PUBLISH_UNCONFIRMED', '投递没有拿到作品 BV 号。')
+      // 请求已经发出去了，可能已投递。这时不能退 1 诱导重投。
+      throw humanRequiredError(
+        '投递请求已发出但没拿到作品号。可能已经投递，先到创作中心核对，不要直接重投。',
+      )
     }
     record.ok = true
   } catch (error) {
@@ -152,10 +167,20 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
     const finishedAtMilliseconds = Date.now()
     record.finishedAt = beijingNowIso(finishedAtMilliseconds)
     record.seconds = secondsSince(startedAtMilliseconds)
-    record.runDir = writeRunRecord(record)
+    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
+    try {
+      record.runDir = writeRunRecord(record)
+    } catch (error) {
+      record.runDir = null
+      record.runDirError = error instanceof Error ? error.message : String(error)
+    }
     tab.channel.close()
     if (!keepPage) {
-      await closeTab(handle.debugBase, tab.targetId)
+      try {
+        await closeTab(handle.debugBase, tab.targetId)
+      } catch {
+        // 标签页关不掉不影响结果。
+      }
     }
   }
   return record
@@ -165,7 +190,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
 export async function captureSubmit(channel: CdpChannel, page: UploadPage): Promise<SubmitCapture> {
   await channel.send('Network.enable')
   await page.submit()
-  const capture: SubmitCapture = { url: '', method: '', postData: '', bvid: null }
+  const capture: SubmitCapture = { url: '', method: '', postData: '', bvid: null, code: null, message: null }
   let requestId: string | undefined
   const deadline = Date.now() + 25_000
   while (Date.now() < deadline) {
@@ -181,18 +206,37 @@ export async function captureSubmit(channel: CdpChannel, page: UploadPage): Prom
     if (request['method'] !== 'POST') continue
     if (!url.includes('/x/vu/web') && !url.includes('submit')) continue
     requestId = String(params['requestId'])
-    capture.url = url
+    // 运行记录会进 ~/.opsdeck 并被贴进报告。签名与 csrf 一律脱敏后再落盘。
+    capture.url = redactUrl(url)
     capture.method = 'POST'
-    capture.postData = String(request['postData'] ?? '').slice(0, 6_000)
+    capture.postData = redactBody(String(request['postData'] ?? '')).slice(0, 6_000)
     break
   }
   if (requestId !== undefined) {
-    capture.bvid = await readSubmitResponse(channel, requestId)
+    const answer = await readSubmitResponse(channel, requestId)
+    if (answer !== null) {
+      capture.bvid = answer.bvid
+      capture.code = answer.code
+      capture.message = answer.message
+      if (answer.code !== 0) {
+        throw new OpsdeckError(
+          'PUBLISH_REJECTED',
+          `站点拒绝投稿：code=${answer.code} ${answer.message ?? ''}`,
+          2,
+        )
+      }
+    }
   }
   return capture
 }
 
-async function readSubmitResponse(channel: CdpChannel, requestId: string): Promise<string | null> {
+interface SubmitAnswer {
+  bvid: string | null
+  code: number
+  message: string | null
+}
+
+async function readSubmitResponse(channel: CdpChannel, requestId: string): Promise<SubmitAnswer | null> {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     let frame
@@ -217,7 +261,11 @@ async function readSubmitResponse(channel: CdpChannel, requestId: string): Promi
       const payload = JSON.parse(text) as Record<string, unknown>
       const data = (payload['data'] ?? {}) as Record<string, unknown>
       const bvid = data['bvid'] ?? data['bvidstr']
-      return typeof bvid === 'string' ? bvid : null
+      return {
+        bvid: typeof bvid === 'string' ? bvid : null,
+        code: typeof payload['code'] === 'number' ? payload['code'] : -1,
+        message: typeof payload['message'] === 'string' ? payload['message'] : null,
+      }
     } catch {
       return null
     }
@@ -250,4 +298,34 @@ function thinSamples(samples: UploadSample[]): UploadSample[] {
 
 function secondsSince(startedAtMilliseconds: number): number {
   return Math.round((Date.now() - startedAtMilliseconds) / 10) / 100
+}
+
+const SENSITIVE_QUERY = new Set([
+  'csrf',
+  'w_rid',
+  'wts',
+  'b_wet',
+  't',
+  'x-bili-device-req-json',
+  'x-bili-locale-json',
+])
+
+/** 去掉地址里的签名参数。 */
+function redactUrl(url: string): string {
+  const [base, query] = url.split('?', 2)
+  if (base === undefined || query === undefined) return url
+  const kept = query
+    .split('&')
+    .filter((pair) => pair !== '')
+    .map((pair) => {
+      const [rawKey] = pair.split('=', 1)
+      const key = rawKey ?? ''
+      return SENSITIVE_QUERY.has(key) ? `${key}=***` : pair
+    })
+  return `${base}?${kept.join('&')}`
+}
+
+/** 去掉请求体里的 csrf 值。 */
+function redactBody(body: string): string {
+  return body.replace(/("csrf"\s*:\s*")[^"]*(")/g, '$1***$2')
 }

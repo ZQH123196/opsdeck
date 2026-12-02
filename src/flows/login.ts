@@ -7,7 +7,7 @@
 
 import type { ChromeHandle } from '../console/chrome.js'
 import { ensureChrome } from '../console/chrome.js'
-import { minimizeWindow, openExistingPage, restoreWindow } from '../console/tabs.js'
+import { closeTab, minimizeWindow, openExistingPage, openTab, restoreWindow } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
 import { readJsonByNavigation } from '../read/raw.js'
@@ -51,15 +51,20 @@ export interface LoginReport {
   handle: ChromeHandle
 }
 
-/** 只探一次登录态。不还原窗口，不等登录。 */
+/**
+ * 只探一次登录态。不还原窗口，不等登录。
+ * 用新标签页探测，探测完关掉：不把用户正在看的页面换成裸 JSON。
+ */
 export async function checkLogin(account: string): Promise<LoginReport> {
   const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openExistingPage(handle.debugBase, SITE_HOME_URL)
+  const tab = await openTab(handle.debugBase, SITE_HOME_URL)
   try {
+    await tab.channel.waitReady(30_000)
     const state = await readLoginState(tab.channel)
     return { loggedIn: state.loggedIn, uname: state.uname, mid: state.mid, handle }
   } finally {
     tab.channel.close()
+    await closeTab(handle.debugBase, tab.targetId)
   }
 }
 

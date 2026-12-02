@@ -6,11 +6,12 @@ import { accountPort, resolveChromeExecutable } from '../../console/chrome.js'
 import { probeCdp } from '../../console/chrome.js'
 import { detectWsl, isNativeWindows } from '../../console/platform.js'
 import { ensureDir, logsRoot, runsRoot, stateRoot } from '../../config/paths.js'
+import { OpsdeckError } from '../../errors.js'
 import { checkLogin, ensureLoggedIn } from '../../flows/login.js'
 import { readAccount } from '../../read/account.js'
 import { formatCount } from '../../util/time.js'
 import { formatFields, printJson, printLine } from '../output.js'
-import type { GlobalOptions } from '../options.js'
+import { parseCount, type GlobalOptions } from '../options.js'
 
 export function registerSessionCommands(program: Command): void {
   program
@@ -20,7 +21,7 @@ export function registerSessionCommands(program: Command): void {
     .action(async (options: { timeout: string }, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? 'main'
-      const timeoutSeconds = Number(options.timeout)
+      const timeoutSeconds = parseCount(options.timeout, '--timeout')
       const report = await ensureLoggedIn(account, {
         timeoutMs: timeoutSeconds * 1_000,
         onLoginRequired: (handle) => {
@@ -112,8 +113,12 @@ export function registerSessionCommands(program: Command): void {
 
       if (global.json) {
         printJson(Object.fromEntries(rows.map(([name, status, detail]) => [name, { status, detail }])))
-        return
+      } else {
+        printLine(formatFields(rows.map(([name, status, detail]) => [name, `${status}  ${detail}`])))
       }
-      printLine(formatFields(rows.map(([name, status, detail]) => [name, `${status}  ${detail}`])))
+      // 体检有失败项就是需要人工，退 2，不要让人以为一切正常。
+      if (rows.some(([, status]) => status === 'FAIL')) {
+        throw new OpsdeckError('HUMAN_REQUIRED', '体检有失败项，按上表处理。', 2)
+      }
     })
 }

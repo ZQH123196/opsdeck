@@ -30,12 +30,13 @@ export function isNativeWindows(): boolean {
   return process.platform === 'win32'
 }
 
-/** 启动期平台校验。不满足直接退 2。 */
+/**
+ * 启动期平台校验。不满足直接退 2。
+ * 只认 WSL2：文件暂存按 /mnt/<盘> 换算，原生 Windows 走不通这条路。
+ */
 export function assertSupportedPlatform(): void {
-  if (isNativeWindows() || detectWsl()) return
-  throw platformError(
-    `只支持 WSL2 加 Windows Chrome，或 Windows 原生。当前平台：${process.platform}。`,
-  )
+  if (detectWsl()) return
+  throw platformError(`只支持 WSL2 加 Windows Chrome。当前平台：${process.platform}。`)
 }
 
 /** Windows 侧 %LOCALAPPDATA%。WSL 不注入这个变量，必须问 Windows。 */

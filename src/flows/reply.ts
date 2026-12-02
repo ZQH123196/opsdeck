@@ -6,9 +6,11 @@
 
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
+import { requireLogin } from './login.js'
+import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
-import { CommentBox } from '../page/comment-box.js'
+import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
@@ -33,16 +35,17 @@ export interface ReplyOptions {
 }
 
 export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
-  const { bvid, match, text, account = 'main', keepPage = false } = options
+  const { bvid, match, text, account = DEFAULT_ACCOUNT, keepPage = false } = options
   if (text.trim() === '') {
     throw new OpsdeckError('CONFIG_INVALID', '回复内容不能为空。', 2)
   }
   const startedAtMilliseconds = Date.now()
   const startedAt = beijingNowIso(startedAtMilliseconds)
+  await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
   const tab = await openTab(handle.debugBase, 'about:blank')
   const record: ReplyRecord = {
-    kind: 'comment',
+    kind: 'reply',
     startedAt,
     finishedAt: startedAt,
     seconds: 0,
@@ -68,7 +71,7 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
     await box.open(bvid)
     await box.scrollToList()
     record.after = await box.listTexts()
-    record.appeared = record.after.some((row) => row.includes(text.slice(0, 12)))
+    record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
     if (!record.appeared) {
       throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')
     }
@@ -81,10 +84,20 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
     const finishedAtMilliseconds = Date.now()
     record.finishedAt = beijingNowIso(finishedAtMilliseconds)
     record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
-    record.runDir = writeRunRecord(record)
+    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
+    try {
+      record.runDir = writeRunRecord(record)
+    } catch (error) {
+      record.runDir = null
+      record.runDirError = error instanceof Error ? error.message : String(error)
+    }
     tab.channel.close()
     if (!keepPage) {
-      await closeTab(handle.debugBase, tab.targetId)
+      try {
+        await closeTab(handle.debugBase, tab.targetId)
+      } catch {
+        // 标签页关不掉不影响结果。
+      }
     }
   }
   return record

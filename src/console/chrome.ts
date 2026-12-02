@@ -15,6 +15,7 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 
+import { isAccountName } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import { requestJson } from '../util/http.js'
 import { sleep } from '../util/poll.js'
@@ -42,7 +43,6 @@ const STABLE_FLAGS = [
 const PROFILE_ROOT_LEAF = 'opsdeck\\chrome-profiles'
 const BASE_PORT = 9333
 const PORT_SPAN = 97
-const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const USER_DATA_DIR_PATTERN = /--user-data-dir=(?:"([^"]+)"|(\S+))/
 
 const LAUNCH_SCRIPT = fileURLToPath(new URL('../../scripts/launch-chrome-minimized.ps1', import.meta.url))
@@ -56,7 +56,7 @@ export interface ChromeHandle {
 }
 
 export function validateAccount(account: string): string {
-  if (!ACCOUNT_PATTERN.test(account)) {
+  if (!isAccountName(account)) {
     throw new OpsdeckError(
       'CONFIG_INVALID',
       `账号名只允许小写字母、数字、下划线与连字符：${JSON.stringify(account)}`,
@@ -97,7 +97,7 @@ export function resolveChromeExecutable(): string {
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate
   }
-  throw new OpsdeckError('CHROME_NOT_FOUND', `找不到 Windows Chrome。已查找：\n${candidates.join('\n')}`)
+  throw new OpsdeckError('CHROME_NOT_FOUND', `找不到 Windows Chrome。已查找：\n${candidates.join('\n')}`, 2)
 }
 
 export async function probeCdp(debugBase: string): Promise<boolean> {
@@ -125,12 +125,14 @@ export async function ensureChrome(account: string, startUrl: string): Promise<C
       throw new OpsdeckError(
         'PORT_OCCUPIED_BY_OTHER',
         `端口 ${port} 上的 Chrome 不是账号 ${account} 的 profile。\n期望：${expected}\n先关掉那个 Chrome，或改用 --account 指定账号。`,
+        2,
       )
     }
     if (verdict === null) {
       throw new OpsdeckError(
         'PORT_OCCUPIED_BY_OTHER',
         `端口 ${port} 上有 Chrome，但读不到它的 user-data-dir。\n为免动到别人的浏览器，拒绝接入。先关掉它再重试。`,
+        2,
       )
     }
     return { account, port, debugBase, profileDir: expected, launched: false }
@@ -139,7 +141,7 @@ export async function ensureChrome(account: string, startUrl: string): Promise<C
   const executable = resolveChromeExecutable()
   launchMinimized(executable, buildLaunchArgs(expected, port, startUrl))
   if (!(await waitCdp(debugBase))) {
-    throw new OpsdeckError('CHROME_START_FAILED', `Chrome 已启动，但 CDP 端口 ${port} 没有就绪。`)
+    throw new OpsdeckError('CHROME_START_FAILED', `Chrome 已启动，但 CDP 端口 ${port} 没有就绪。`, 2)
   }
   return { account, port, debugBase, profileDir: expected, launched: true }
 }
@@ -252,6 +254,6 @@ function launchMinimized(executable: string, args: string[]): void {
     )
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    throw new OpsdeckError('CHROME_START_FAILED', `Windows 侧启动 Chrome 失败：${detail}`)
+    throw new OpsdeckError('CHROME_START_FAILED', `Windows 侧启动 Chrome 失败：${detail}`, 2)
   }
 }

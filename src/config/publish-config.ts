@@ -13,6 +13,8 @@ import { parse as parseToml } from 'smol-toml'
 import { z } from 'zod'
 
 import { configError, OpsdeckError } from '../errors.js'
+
+import { DEFAULT_ACCOUNT, isAccountName } from './account.js'
 import { parseBeijingText } from '../util/time.js'
 
 import { stateRoot } from './paths.js'
@@ -22,8 +24,6 @@ export const TAGS_MAX_COUNT = 10
 export const TAG_MAX_LENGTH = 20
 export const MIN_SCHEDULE_LEAD_SECONDS = 5 * 60
 export const MAX_SCHEDULE_LEAD_SECONDS = 15 * 24 * 60 * 60
-
-const ACCOUNT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
 const FileSectionSchema = z.object({
   videos: z.array(z.string()),
@@ -88,8 +88,8 @@ export function loadPublishConfig(path: string, now: number = Date.now()): Publi
   const config = parsed.data
   const baseDir = dirname(source)
 
-  const account = config.account?.id ?? 'main'
-  if (!ACCOUNT_PATTERN.test(account)) {
+  const account = config.account?.id ?? DEFAULT_ACCOUNT
+  if (!isAccountName(account)) {
     throw configError(`账号名只允许小写字母、数字、下划线与连字符：${JSON.stringify(account)}`)
   }
 
@@ -118,14 +118,19 @@ export function loadPublishConfig(path: string, now: number = Date.now()): Publi
   if (config.form.tags.length > TAGS_MAX_COUNT) {
     throw configError(`form.tags 最多 ${TAGS_MAX_COUNT} 个，收到 ${config.form.tags.length} 个。`)
   }
+  const seenTags = new Set<string>()
   for (const tag of config.form.tags) {
-    const length = [...tag].length
-    if (length === 0) {
+    const trimmed = tag.trim()
+    if (trimmed === '') {
       throw configError('form.tags 里不能有空标签。')
     }
-    if (length > TAG_MAX_LENGTH) {
+    if ([...trimmed].length > TAG_MAX_LENGTH) {
       throw configError(`标签最多 ${TAG_MAX_LENGTH} 字：${tag}`)
     }
+    if (seenTags.has(trimmed)) {
+      throw configError(`标签重复：${trimmed}`)
+    }
+    seenTags.add(trimmed)
   }
   if (config.form.partition.trim() === '') {
     throw configError('form.partition 不能为空。')
@@ -144,7 +149,7 @@ export function loadPublishConfig(path: string, now: number = Date.now()): Publi
     title,
     partition: config.form.partition.trim(),
     declaration: config.form.declaration.trim(),
-    tags: config.form.tags.map((tag) => tag.trim()),
+    tags: [...seenTags],
     description: config.form.description ?? '',
     visibility: config.publish.visibility,
     publishMode: config.publish.mode,

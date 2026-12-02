@@ -7,9 +7,11 @@
 import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { closeTab, openTab } from '../console/tabs.js'
+import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import { openEditPage } from '../page/edit-page.js'
 import { ARCHIVE_MANAGER_URL } from '../page/selectors.js'
+import { requireLogin } from './login.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { readArchives } from '../read/archives.js'
@@ -48,12 +50,13 @@ export interface EditOptions {
 }
 
 export async function runEdit(options: EditOptions): Promise<EditRecord> {
-  const { bvid, account = 'main', description, cover, keepPage = false, onStep } = options
+  const { bvid, account = DEFAULT_ACCOUNT, description, cover, keepPage = false, onStep } = options
   if (description === undefined && cover === undefined) {
     throw new OpsdeckError('CONFIG_INVALID', '简介与封面至少要改一项。', 2)
   }
   const startedAtMilliseconds = Date.now()
   const startedAt = beijingNowIso(startedAtMilliseconds)
+  await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
   const tab = await openTab(handle.debugBase, 'about:blank')
   const record: EditRecord = {
@@ -131,10 +134,20 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
     const finishedAtMilliseconds = Date.now()
     record.finishedAt = beijingNowIso(finishedAtMilliseconds)
     record.seconds = secondsSince(startedAtMilliseconds)
-    record.runDir = writeRunRecord(record)
+    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
+    try {
+      record.runDir = writeRunRecord(record)
+    } catch (error) {
+      record.runDir = null
+      record.runDirError = error instanceof Error ? error.message : String(error)
+    }
     tab.channel.close()
     if (!keepPage) {
-      await closeTab(handle.debugBase, tab.targetId)
+      try {
+        await closeTab(handle.debugBase, tab.targetId)
+      } catch {
+        // 标签页关不掉不影响结果。
+      }
     }
   }
   return record

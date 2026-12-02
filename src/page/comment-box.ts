@@ -147,6 +147,19 @@ function firstLine(text: string): string {
   return text.split('\n')[0] ?? ''
 }
 
+/** 比较输入框里的文本与期望文本。忽略空白差异：换行、缩进都可能被编辑器改写。 */
+function sameText(actual: string, expected: string): boolean {
+  const normalize = (value: string): string => value.replace(/\s+/g, '')
+  const wanted = normalize(expected)
+  const got = normalize(actual)
+  return wanted !== '' && got.includes(wanted)
+}
+
+/** 用第一行做短匹配片段。多行文本不能拿前 12 字当片段：会带上换行。 */
+export function firstLineOf(text: string): string {
+  return firstLine(text)
+}
+
 export class CommentBox {
   readonly channel: CdpChannel
   bvid: string | null = null
@@ -192,6 +205,11 @@ export class CommentBox {
     const rows = await this.channel.evaluate(JS_LIST_TEXTS)
     if (!Array.isArray(rows)) return []
     return rows.filter((row): row is string => typeof row === 'string').slice(0, limit)
+  }
+
+  /** 读全部评论正文，不截断。核对删除、置顶这类判据要用它。 */
+  async allTexts(): Promise<string[]> {
+    return await this.listTexts(Number.POSITIVE_INFINITY)
   }
 
   /** 焦点目标：顶层编辑器，或指定评论下的回复编辑器。 */
@@ -271,7 +289,7 @@ export class CommentBox {
     await this.typeMultiline(text)
     await sleep(800)
     const typed = String((await this.hit('focus'))['typed'] ?? '')
-    if (!typed.includes(firstLine(text).slice(0, 20))) {
+    if (!sameText(typed, text)) {
       throw new OpsdeckError('COMMENT_POST_FAILED', `评论没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
@@ -320,6 +338,21 @@ export class CommentBox {
     }
   }
 
+
+  /** 应答里的字段抽成统一形状。风控要验证码时不算成功。 */
+  private toPostedComment(answer: Record<string, unknown>, text: string): PostedComment {
+    const data = (answer['data'] ?? {}) as Record<string, unknown>
+    if (data['need_captcha'] === true) {
+      throw new OpsdeckError('HUMAN_REQUIRED', '站点要求验证码，评论没有真正发出。需要人工在浏览器里处理。', 2)
+    }
+    return {
+      ok: true,
+      text,
+      rpid: typeof data['rpid'] === 'number' ? data['rpid'] : null,
+      toast: typeof data['success_toast'] === 'string' ? data['success_toast'] : null,
+      needCaptcha: false,
+    }
+  }
 
   /**
    * 逐行写文本。
@@ -405,15 +438,27 @@ export class CommentBox {
     return (result ?? {}) as Record<string, unknown>
   }
 
-  /** 把指定评论设为置顶。 */
+  /** 把指定评论设为置顶。置顶后重新加载，确认置顶标记落在目标评论上。 */
   async pin(contains: string): Promise<void> {
+    if (this.bvid === null) {
+      throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', '没有记录作品 BV 号。')
+    }
     const result = await this.threadAction(contains, '设为置顶')
     if (result['ok'] !== true) {
       throw new OpsdeckError('HUMAN_REQUIRED', `置顶动作找不到：${JSON.stringify(result)}`, 2)
     }
     await sleep(2_000)
-    await this.confirmDialog()
+    if (!(await this.confirmDialog())) {
+      throw new OpsdeckError('HUMAN_REQUIRED', '置顶确认弹窗里点不到确认按钮。', 2)
+    }
     await sleep(2_000)
+    await this.open(this.bvid)
+    await this.scrollToList()
+    const rows = await this.listTexts(Number.POSITIVE_INFINITY)
+    const pinned = rows.some((row) => row.includes(contains) && row.includes('取消置顶'))
+    if (!pinned) {
+      throw new OpsdeckError('HUMAN_REQUIRED', `置顶没有生效：列表里没有「取消置顶」标记。`, 2)
+    }
   }
 
   /**
@@ -449,7 +494,8 @@ export class CommentBox {
     await this.open(this.bvid)
     await this.scrollToList()
     await sleep(1_500)
-    const remaining = await this.listTexts()
+    // 列表不设条数上限：目标评论可能排在很后面，截断列表会让失败变成成功。
+    const remaining = await this.listTexts(Number.POSITIVE_INFINITY)
     if (remaining.some((item) => item.includes(contains))) {
       throw new OpsdeckError('COMMENT_DELETE_FAILED', '删除后评论还在列表里。')
     }
@@ -557,7 +603,7 @@ export class CommentBox {
     await this.typeMultiline(text)
     await sleep(800)
     const typed = await this.replyTypedText(contains)
-    if (!typed.includes(firstLine(text).slice(0, 20))) {
+    if (!sameText(typed, text)) {
       throw new OpsdeckError('REPLY_POST_FAILED', `回复没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
@@ -574,14 +620,7 @@ export class CommentBox {
         `站点拒绝回复：code=${String(code)} message=${String(answer['message'])}`,
       )
     }
-    const data = (answer['data'] ?? {}) as Record<string, unknown>
-    return {
-      ok: true,
-      text,
-      rpid: typeof data['rpid'] === 'number' ? data['rpid'] : null,
-      toast: typeof data['success_toast'] === 'string' ? data['success_toast'] : null,
-      needCaptcha: data['need_captcha'] === true,
-    }
+    return this.toPostedComment(answer, text)
   }
 
   /** 回复输入框的位置。只认被回复评论所在卡片里的可见 contenteditable。 */

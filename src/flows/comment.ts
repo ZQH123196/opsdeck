@@ -7,9 +7,11 @@
 
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
+import { requireLogin } from './login.js'
+import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
-import { CommentBox } from '../page/comment-box.js'
+import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
@@ -40,13 +42,14 @@ export interface CommentOptions {
 }
 
 export async function runComment(options: CommentOptions): Promise<CommentRecord> {
-  const { bvid, account = 'main', text, readOnly = false, pin = false, pinMatch, deleteMatch, keepPage = false } = options
+  const { bvid, account = DEFAULT_ACCOUNT, text, readOnly = false, pin = false, pinMatch, deleteMatch, keepPage = false } = options
   if (!readOnly && deleteMatch === undefined && pinMatch === undefined && (text === undefined || text.trim() === '')) {
     throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
   }
 
   const startedAtMilliseconds = Date.now()
   const startedAt = beijingNowIso(startedAtMilliseconds)
+  await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
   const tab = await openTab(handle.debugBase, 'about:blank')
   const record: CommentRecord = {
@@ -107,8 +110,9 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
     if (pin) {
       await box.open(bvid)
       await box.scrollToList()
-      await box.pin(text.slice(0, 12))
-      record.pinned = text.slice(0, 12)
+      const marker = firstLineOf(text)
+      await box.pin(marker)
+      record.pinned = marker
     }
     await box.open(bvid)
     await box.scrollToList()
@@ -123,10 +127,20 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
     const finishedAtMilliseconds = Date.now()
     record.finishedAt = beijingNowIso(finishedAtMilliseconds)
     record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
-    record.runDir = writeRunRecord(record)
+    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
+    try {
+      record.runDir = writeRunRecord(record)
+    } catch (error) {
+      record.runDir = null
+      record.runDirError = error instanceof Error ? error.message : String(error)
+    }
     tab.channel.close()
     if (!keepPage) {
-      await closeTab(handle.debugBase, tab.targetId)
+      try {
+        await closeTab(handle.debugBase, tab.targetId)
+      } catch {
+        // 标签页关不掉不影响结果。
+      }
     }
     await sleep(0)
   }

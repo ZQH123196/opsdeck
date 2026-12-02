@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest'
 import {
   beijingNowIso,
   beijingNowText,
-  cleanTitle,
   formatCount,
   formatDuration,
   formatEpochSeconds,
@@ -78,8 +77,12 @@ describe('formatDuration', () => {
   })
 })
 
-describe('cleanTitle', () => {
-  it('去掉高亮标签并去首尾空白', () => {
-    expect(cleanTitle('<em class="keyword">丰饶</em>之主  ')).toBe('丰饶之主')
+describe('非法日期', () => {
+  it('越界时间不许滚动到下一个小时', () => {
+    expect(() => parseBeijingText('2026-12-02 25:00')).toThrow()
+  })
+
+  it('不存在的日期不许滚动到下一月', () => {
+    expect(() => parseBeijingText('2026-02-30 12:00')).toThrow()
   })
 })

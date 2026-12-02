@@ -5,6 +5,7 @@
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -146,6 +147,25 @@ describe('loadPublishConfig 拒绝情形', () => {
     expect(() => loadPublishConfig(writeConfig({ videos: '["empty.mp4"]' }), NOW)).toThrow('空文件')
     mkdirSync(join(workDir, 'folder.mp4'))
     expect(() => loadPublishConfig(writeConfig({ videos: '["folder.mp4"]' }), NOW)).toThrow('普通文件')
+  })
+
+  it('空白标签与重复标签都不认', () => {
+    expect(() => loadPublishConfig(writeConfig({ tags: '["  "]' }), NOW)).toThrow('空标签')
+    expect(() => loadPublishConfig(writeConfig({ tags: '["有声书", "有声书"]' }), NOW)).toThrow('重复')
+  })
+
+  it('定时刚好 5 分钟可以通过，差 4 分钟不行', () => {
+    expect(() => loadPublishConfig(writeConfig({ mode: 'schedule', at: '2026-12-02 10:05' }), NOW)).not.toThrow()
+    expect(() => loadPublishConfig(writeConfig({ mode: 'schedule', at: '2026-12-02 10:04' }), NOW)).toThrow('5 分钟')
+  })
+
+  it('非法日期直接拒绝', () => {
+    expect(() => loadPublishConfig(writeConfig({ mode: 'schedule', at: '2026-12-02 25:00' }), NOW)).toThrow()
+  })
+
+  it('$HOME 前缀按用户主目录展开', () => {
+    const expected = join(homedir(), 'definitely-missing.mp4')
+    expect(() => loadPublishConfig(writeConfig({ videos: '["$HOME/definitely-missing.mp4"]' }), NOW)).toThrow(expected)
   })
 
   it('配置文件不存在', () => {

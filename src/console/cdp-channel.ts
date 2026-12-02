@@ -74,10 +74,6 @@ export class CdpChannel {
     return new CdpChannel(socket)
   }
 
-  get recordedEvents(): readonly CdpEventFrame[] {
-    return this.events
-  }
-
   async send(
     method: string,
     params: Record<string, unknown> = {},

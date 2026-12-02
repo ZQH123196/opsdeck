@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 
 import type { Command } from 'commander'
 
+import { OpsdeckError } from '../../errors.js'
 import { runEdit } from '../../flows/edit.js'
 import type { GlobalOptions } from '../options.js'
 import { DEFAULT_ACCOUNT } from '../options.js'
@@ -28,7 +29,7 @@ export function registerEditCommands(program: Command): void {
       const account = global.account ?? DEFAULT_ACCOUNT
       const description = resolveDescription(options)
       if (description === undefined && options.cover === undefined) {
-        throw new Error('简介与封面至少要改一项：给 --desc、--desc-file 或 --cover。')
+        throw new OpsdeckError('CONFIG_INVALID', '简介与封面至少要改一项：给 --desc、--desc-file 或 --cover。', 2)
       }
       const record = await runEdit({
         bvid,
@@ -64,7 +65,7 @@ function oneLine(text: string, limit: number): string {
 
 function resolveDescription(options: EditCommandOptions): string | undefined {
   if (options.desc !== undefined && options.descFile !== undefined) {
-    throw new Error('--desc 与 --desc-file 只能给一个。')
+    throw new OpsdeckError('CONFIG_INVALID', '--desc 与 --desc-file 只能给一个。', 2)
   }
   if (options.desc !== undefined) return options.desc
   if (options.descFile !== undefined) return readFileSync(options.descFile, 'utf8')

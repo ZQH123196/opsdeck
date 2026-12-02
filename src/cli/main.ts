@@ -9,7 +9,11 @@ import { createRequire } from 'node:module'
 
 import { Command, CommanderError } from 'commander'
 
+import { createJsonlFileLogger } from '../logging/logger.js'
+import { logsRoot } from '../config/paths.js'
 import { isOpsdeckError } from '../errors.js'
+import { join } from 'node:path'
+import { beijingNowText } from '../util/time.js'
 
 import { registerSessionCommands } from './commands/session.js'
 import { registerPublishCommands } from './commands/publish.js'
@@ -42,9 +46,21 @@ registerReplyCommands(program)
 registerReadCommands(program)
 registerTuiCommand(program)
 
+// 命令类操作在执行前记录完整命令，成功与失败都记。
+// 只写文件：命令行输出要干净，日志不该混进 stdout 或 stderr 的正文里。
+const logger = createJsonlFileLogger(join(logsRoot(), 'commands.jsonl'))
+const invokedAt = Date.now()
+logger.info('command.start', { argv: process.argv.slice(2), account: program.opts<{ account?: string }>().account })
+
 try {
   await program.parseAsync(process.argv)
+  logger.info('command.ok', { seconds: Math.round((Date.now() - invokedAt) / 10) / 100, at: beijingNowText() })
 } catch (error) {
+  logger.error('command.fail', {
+    seconds: Math.round((Date.now() - invokedAt) / 10) / 100,
+    at: beijingNowText(),
+    error: error instanceof Error ? error.message : String(error),
+  })
   handleFailure(error)
 }
 

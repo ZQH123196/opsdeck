@@ -11,7 +11,7 @@ import { readArchives } from '../../read/archives.js'
 import { readComments } from '../../read/comments.js'
 import { probeVideo, readVideo } from '../../read/video.js'
 import { formatCount, formatDuration, formatEpochSeconds } from '../../util/time.js'
-import { DEFAULT_ACCOUNT, type GlobalOptions } from '../options.js'
+import { DEFAULT_ACCOUNT, parseBvid, parseCount, type GlobalOptions } from '../options.js'
 import { formatFields, formatTable, printJson, printLine } from '../output.js'
 import { sleep } from '../../util/poll.js'
 
@@ -24,7 +24,7 @@ export function registerReadCommands(program: Command): void {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
       await withTab(account, async (channel) => {
-        const video = await readVideo(channel, bvid)
+        const video = await readVideo(channel, parseBvid(bvid))
         if (global.json) {
           printJson(video)
           return
@@ -56,8 +56,9 @@ export function registerReadCommands(program: Command): void {
     .action(async (bvid: string, options: { limit: string }, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
-      const limit = Number(options.limit)
+      const limit = parseCount(options.limit, '--limit')
       await withTab(account, async (channel) => {
+        parseBvid(bvid)
         const rows = await readComments(channel, bvid, limit)
         if (global.json) {
           printJson(rows)
@@ -89,7 +90,7 @@ export function registerReadCommands(program: Command): void {
     .action(async (options: { recent: string }, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
-      const recent = Number(options.recent)
+      const recent = parseCount(options.recent, '--recent')
       await withTab(account, async (channel) => {
         const summary = await readAccountOn(channel, account)
         const archives = (await readArchives(channel)).slice(0, recent)
@@ -132,8 +133,8 @@ export function registerReadCommands(program: Command): void {
     .action(async (bvid: string, options: { timeout: string; interval: string }, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
-      const timeoutMs = Number(options.timeout) * 1_000
-      const intervalMs = Number(options.interval) * 1_000
+      const timeoutMs = parseCount(options.timeout, '--timeout') * 1_000
+      const intervalMs = parseCount(options.interval, '--interval') * 1_000
       await withTab(account, async (channel) => {
         const deadline = Date.now() + timeoutMs
         while (Date.now() < deadline) {

@@ -9,7 +9,7 @@ import type { CdpChannel } from '../console/cdp-channel.js'
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import { OpsdeckError } from '../errors.js'
-import { ARCHIVE_MANAGER_URL, ARCHIVE_QUERY } from '../page/selectors.js'
+import { archiveListQuery, ARCHIVE_MANAGER_URL } from '../page/selectors.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import { sleep } from '../util/poll.js'
 
@@ -27,8 +27,11 @@ export interface ArchiveRow {
   view: number
 }
 
-const JS_ARCHIVES = `(async () => {
-  const response = await fetch(${JSON.stringify(ARCHIVE_QUERY)}, { credentials: 'include' });
+const ARCHIVE_PAGE_SIZE = 50
+const ARCHIVE_MAX_PAGES = 20
+
+const JS_ARCHIVES = (query: string): string => `(async () => {
+  const response = await fetch(${JSON.stringify(query)}, { credentials: 'include' });
   const payload = await response.json();
   if (payload.code !== 0) return { code: payload.code, message: payload.message };
   const rows = ((payload.data || {}).arc_audits || []).map(item => {
@@ -57,17 +60,38 @@ interface ArchivePayload {
 }
 
 /** 读作品列表。要求调用方已经在投稿管理域下，或者这里自己导航一次。 */
-export async function readArchives(channel: CdpChannel, options: { navigate?: boolean } = {}): Promise<ArchiveRow[]> {
-  const { navigate = true } = options
+export interface ReadArchivesOptions {
+  /** 是否先导航到创作中心。调用方已经在该域下时传 false。 */
+  navigate?: boolean
+  /** 最多取多少条。默认取满全部分页。 */
+  limit?: number
+}
+
+/**
+ * 读作品列表。
+ * 接口按页返回，一页写死 6 条会漏掉第 7 条以后的作品，所以这里翻页取全量。
+ */
+export async function readArchives(channel: CdpChannel, options: ReadArchivesOptions = {}): Promise<ArchiveRow[]> {
+  const { navigate = true, limit } = options
   if (navigate) {
     await channel.navigate(ARCHIVE_MANAGER_URL, 45_000)
     await sleep(2_000)
   }
-  const payload = (await channel.evaluate(JS_ARCHIVES)) as ArchivePayload | null
-  if (payload === null || payload.code !== 0) {
-    throw new OpsdeckError('READ_FAILED', `作品列表读取失败：${JSON.stringify(payload)}`)
+  const collected: ArchiveRow[] = []
+  const wanted = limit ?? Number.POSITIVE_INFINITY
+  for (let page = 1; page <= ARCHIVE_MAX_PAGES; page += 1) {
+    const payload = (await channel.evaluate(JS_ARCHIVES(archiveListQuery(page, ARCHIVE_PAGE_SIZE)))) as ArchivePayload | null
+    if (payload === null || payload.code !== 0) {
+      if (page === 1) {
+        throw new OpsdeckError('READ_FAILED', `作品列表读取失败：${JSON.stringify(payload)}`)
+      }
+      break
+    }
+    const rows = Array.isArray(payload.rows) ? payload.rows : []
+    collected.push(...rows)
+    if (rows.length < ARCHIVE_PAGE_SIZE || collected.length >= wanted) break
   }
-  return Array.isArray(payload.rows) ? payload.rows : []
+  return collected.slice(0, wanted)
 }
 
 /** 等到指定作品出现在列表里。投稿后列表有延迟，不能靠标题比对。 */

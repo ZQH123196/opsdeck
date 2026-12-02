@@ -8,7 +8,6 @@
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
 const BEIJING_OFFSET_SECONDS = 8 * 60 * 60
 
-const TAG_PATTERN = /<[^>]+>/g
 const MINUTE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/
 const SECOND_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/
 
@@ -64,12 +63,14 @@ export function parseBeijingText(text: string): number {
   const withSecond = SECOND_PATTERN.exec(trimmed)
   if (withSecond) {
     const [, year, month, day, hour, minute, second] = withSecond
-    return toEpochSeconds(Number(year), Number(month), Number(day), Number(hour), Number(minute), Number(second))
+    return toEpochSeconds(
+      Number(year), Number(month), Number(day), Number(hour), Number(minute), Number(second), text,
+    )
   }
   const withMinute = MINUTE_PATTERN.exec(trimmed)
   if (withMinute) {
     const [, year, month, day, hour, minute] = withMinute
-    return toEpochSeconds(Number(year), Number(month), Number(day), Number(hour), Number(minute), 0)
+    return toEpochSeconds(Number(year), Number(month), Number(day), Number(hour), Number(minute), 0, text)
   }
   throw new Error(`时间格式不对：${text}。要写成 2026-12-02 12:00`)
 }
@@ -81,8 +82,21 @@ function toEpochSeconds(
   hour: number,
   minute: number,
   second: number,
+  source: string,
 ): number {
   const utcMilliseconds = Date.UTC(year, month - 1, day, hour, minute, second)
+  // Date.UTC 会把越界值滚到下一个月或下一天。回算一次，对不上就是非法日期。
+  const roundTrip = new Date(utcMilliseconds)
+  if (
+    roundTrip.getUTCFullYear() !== year ||
+    roundTrip.getUTCMonth() + 1 !== month ||
+    roundTrip.getUTCDate() !== day ||
+    roundTrip.getUTCHours() !== hour ||
+    roundTrip.getUTCMinutes() !== minute ||
+    roundTrip.getUTCSeconds() !== second
+  ) {
+    throw new Error(`日期不存在：${source}`)
+  }
   return Math.floor(utcMilliseconds / 1000) - BEIJING_OFFSET_SECONDS
 }
 
@@ -107,7 +121,3 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${minutes}:${pad(remainder)}`
 }
 
-/** 去掉站点标题里的高亮标签。 */
-export function cleanTitle(text: string): string {
-  return text.replace(TAG_PATTERN, '').trim()
-}
