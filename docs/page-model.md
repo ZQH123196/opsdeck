@@ -14,22 +14,68 @@
 
 ## 2. 投稿页
 
-站点把投稿页实现在一个 Vue 2 微应用里。三类控件各有各的写法：
+站点把投稿页实现在一个 Vue 2 微应用里。三类控件各有各的写法。
 
-| 控件类型 | 例子 | 写法 |
+| 控件类型 | 字段 | 写法 |
 |---|---|---|
-| 原生输入框 | 标题 | 走 CDP 输入事件 |
-| 富文本编辑器 | 简介 | 选中全部后用 CDP 插入文本 |
-| 自定义组件 | 分区面板、可见范围、创作声明 | 调页面内 Vue 实例的方法 |
+| 原生输入框 | 标题 | 原生 setter 加 input 事件 |
+| 富文本编辑器 | 简介 | 聚焦后全选，再走 CDP 插入文本 |
+| 自定义组件 | 标签 | 键盘回车，失败改调组件方法 |
+| 自绘控件 | 创作声明、分区、可见范围 | 点节点，或直接改组件状态 |
+| 弹窗向导 | 封面 | 选图、裁 4:3、同步 16:9，点两次「完成」 |
+| 表单字段 | 定时 | 打开开关，写表单的秒级时间戳 |
 
-字段清单、选择器与回读方式随工单 05 到 07 实测补齐。
+### 2.1 字段与选择器
+
+| 字段 | 选择器 | 回读 |
+|---|---|---|
+| 视频文件输入 | `.bcc-upload-wrapper input[type=file]` | 上传进度与作品卡片 |
+| 标题 | `input[placeholder="请输入稿件标题"]` | 表单 `title` |
+| 简介 | `.desc-container .ql-editor` | 表单 `desc` |
+| 标签输入 | `input[placeholder="按回车键Enter创建标签"]` | 标签块文本集合 |
+| 标签块 | `.label-item-v2-container` | 同上 |
+| 创作声明 | `.statement-content li` | 组件 `selectedLabel` |
+| 分区面板 | `.select-controller` | 组件 `selected.name` |
+| 分区项 | `.drop-list-v2-item[title="<分区名>"]` | 同上 |
+| 可见范围 | `.vu-only-self .check-radio-v2-container` | 稿件记录 `isOnlySelf` |
+| 封面空位 | `.cover-empty` | 封面块背景图地址 |
+| 封面块 | `.cover-slot .cover-img` | 同上 |
+| 封面弹窗输入 | `.cover-editor input[type=file][accept*="image"]` | 弹窗关闭且封面地址变化 |
+| 定时开关 | `.time-switch-wrp .switch-container` | 类名含 `active` |
+| 定时区域 | `.time-container` | 区域文本含目标时间 |
+| 提交按钮 | `.submit-add` | 成功文案或表单消失 |
+
+### 2.2 表单状态怎么读
+
+页面没有稳定的可读状态接口，只能读 Vue 实例：
+
+1. 找 `$data` 同时含 `tid`、`title`、`custom_tags` 的组件，它持有表单。
+2. 找 `$data.record` 是数组且非空的组件，取最后一个元素，它是当前稿件记录。
+3. 分区与创作声明各有一个组件实例，从组件自己的状态读。
+
+稿件记录在编辑页是占位对象，字段可能不存在。读之前必须先判字段类型。
 
 ## 3. 评论区
 
-评论区是 Web Components。内容在多层 shadow DOM 里，要逐层进入。
+评论区是 Web Components。`document.querySelector` 看不见内容，要逐层进 `shadowRoot`。
 
-字段清单、影子 DOM 路径与菜单展开方式随工单 10 到 11 实测补齐。
+| 元素 | 位置 |
+|---|---|
+| 评论区根 | `bili-comments` |
+| 评论卡片 | `bili-comments` 影子根下的 `bili-comment-thread-renderer` |
+| 顶层编辑器 | `bili-comment-box` → `bili-comment-rich-textarea` → `contenteditable` |
+| 操作条 | 卡片内的 `bili-comment-action-buttons-renderer` |
+| 评论条数 | `bili-comments-header-renderer` 的文本 |
 
-## 4. 实测事实
+操作条按钮顺序不固定，按文案找「回复」，按位置取最后一个可见按钮当「更多」。
+
+## 4. 编辑页
+
+编辑页与投稿页是同一套表单。两处差异：
+
+1. 地址要带 `type=edit`、`bvid`、`aid`，且必须先访问过创作中心页面。
+2. 页面先渲染空壳再灌数据。就绪判据是标题输入框已有值。
+
+## 5. 实测事实
 
 站点行为、耗时、站点自动改写等实测结论放 `docs/refs/bilibili/`，不写在本文件。

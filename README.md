@@ -22,16 +22,47 @@ agent 调用命令面完成动作，人可以直接用命令或 TUI。
 
 ## 当前状态
 
-施工中。能力表随工单推进更新。
+命令面已接通，投稿、编辑、评论、回复与只读采集都在真实站点上跑过。
 
 | 能力 | 状态 |
 |---|---|
-| 专用 Chrome 会话 | 施工中 |
-| 投稿 | 施工中 |
-| 编辑 | 未开始 |
-| 评论 | 未开始 |
-| 读采集 | 未开始 |
-| TUI | 未开始 |
+| 专用 Chrome 会话 | 可用 |
+| 投稿（按配置，含封面与定时） | 可用 |
+| 编辑（简介、封面） | 可用 |
+| 评论（发、读、置顶、删除、回复） | 可用 |
+| 只读采集（作品、评论、账号） | 可用 |
+| TUI | 可用 |
+
+实测记录与站点事实见 [docs/refs/bilibili/site-facts.md](docs/refs/bilibili/site-facts.md)。
+
+## 快速开始
+
+```bash
+pnpm install
+
+# 1. 打开专用 Chrome 扫码登录
+pnpm dev login
+
+# 2. 体检
+pnpm dev doctor
+
+# 3. 预演一次投稿（只校验配置）
+pnpm dev upload profiles/example.toml --dry-run
+
+# 4. 真投一次
+pnpm dev upload profiles/example.toml
+
+# 5. 其它动作
+pnpm dev edit BV1xxxxxxxxx --desc "新简介"
+pnpm dev comment BV1xxxxxxxxx --text "正文"
+pnpm dev reply BV1xxxxxxxxx --match "目标片段" --text "回复正文"
+pnpm dev video BV1xxxxxxxxx
+pnpm dev comments BV1xxxxxxxxx
+pnpm dev stats
+pnpm dev tui
+```
+
+状态目录默认在 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖。每次写操作在 `runs/` 下落一份运行记录。
 
 ## 分层
 
