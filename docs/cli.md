@@ -66,7 +66,7 @@ opsdeck upload <配置.toml> [--dry-run]
 opsdeck edit <bvid> [--desc <文本>] [--desc-file <文件>] [--cover <图片>]
 ```
 
-`--desc` 与 `--desc-file` 二选一。不给任何参数时只报告当前取值。
+`--desc` 与 `--desc-file` 二选一。至少给一项，两项都不给退 2。
 
 ### 2.6 `comment`
 
