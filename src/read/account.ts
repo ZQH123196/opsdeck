@@ -9,6 +9,7 @@ import { closeTab, openTab } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { NAV_ENDPOINT, SITE_HOME_URL } from '../page/site.js'
 
+import type { CdpChannel } from '../console/cdp-channel.js'
 import { readJsonByNavigation } from './raw.js'
 
 const RELATION_STAT_ENDPOINT = 'https://api.bilibili.com/x/relation/stat?vmid='
@@ -40,32 +41,34 @@ export async function readAccount(account: string): Promise<AccountSummary> {
   const tab = await openTab(handle.debugBase, SITE_HOME_URL)
   try {
     await tab.channel.waitReady(30_000)
-    const nav = await readJsonByNavigation<NavPayload>(tab.channel, NAV_ENDPOINT)
-    const data = nav.data ?? {}
-    if (data['isLogin'] !== true) {
-      throw loginRequiredError(`账号 ${account} 没有登录态。先运行：opsdeck login --account ${account}`)
-    }
-    const uid = data['mid']
-    if (typeof uid !== 'number') {
-      throw new OpsdeckError('READ_FAILED', '导航接口没有返回 UID。')
-    }
-    const relation = await readJsonByNavigation<RelationPayload>(
-      tab.channel,
-      `${RELATION_STAT_ENDPOINT}${uid}`,
-    )
-    const stats = relation.data ?? {}
-    return {
-      uid,
-      name: typeof data['uname'] === 'string' ? data['uname'] : '',
-      level: readNumber(data['level']),
-      coins: readNumber(data['money']),
-      following: readNumber(stats['following']),
-      follower: readNumber(stats['follower']),
-      vip: data['vipStatus'] === 1,
-    }
+    return await readAccountOn(tab.channel, account)
   } finally {
     tab.channel.close()
     await closeTab(handle.debugBase, tab.targetId)
+  }
+}
+
+/** 在已有标签页上读账号信息。命令里要复用一个标签页时用这个。 */
+export async function readAccountOn(channel: CdpChannel, account = 'main'): Promise<AccountSummary> {
+  const nav = await readJsonByNavigation<NavPayload>(channel, NAV_ENDPOINT)
+  const data = nav.data ?? {}
+  if (data['isLogin'] !== true) {
+    throw loginRequiredError(`账号 ${account} 没有登录态。先运行：opsdeck login --account ${account}`)
+  }
+  const uid = data['mid']
+  if (typeof uid !== 'number') {
+    throw new OpsdeckError('READ_FAILED', '导航接口没有返回 UID。')
+  }
+  const relation = await readJsonByNavigation<RelationPayload>(channel, `${RELATION_STAT_ENDPOINT}${uid}`)
+  const stats = relation.data ?? {}
+  return {
+    uid,
+    name: typeof data['uname'] === 'string' ? data['uname'] : '',
+    level: readNumber(data['level']),
+    coins: readNumber(data['money']),
+    following: readNumber(stats['following']),
+    follower: readNumber(stats['follower']),
+    vip: data['vipStatus'] === 1,
   }
 }
 
