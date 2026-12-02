@@ -143,6 +143,10 @@ export interface PostedComment {
 
 export interface ActionBarPoint extends CommentPoint {}
 
+function firstLine(text: string): string {
+  return text.split('\n')[0] ?? ''
+}
+
 export class CommentBox {
   readonly channel: CdpChannel
   bvid: string | null = null
@@ -264,10 +268,10 @@ export class CommentBox {
     }
     await this.clickPoint({ x: Number(focus['x']), y: Number(focus['y']) })
     await sleep(600)
-    await this.channel.insertText(text)
+    await this.typeMultiline(text)
     await sleep(800)
     const typed = String((await this.hit('focus'))['typed'] ?? '')
-    if (!typed.includes(text.slice(0, 20))) {
+    if (!typed.includes(firstLine(text).slice(0, 20))) {
       throw new OpsdeckError('COMMENT_POST_FAILED', `评论没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
@@ -313,6 +317,25 @@ export class CommentBox {
       rpid: typeof data['rpid'] === 'number' ? data['rpid'] : null,
       toast: typeof data['success_toast'] === 'string' ? data['success_toast'] : null,
       needCaptcha: data['need_captcha'] === true,
+    }
+  }
+
+
+  /**
+   * 逐行写文本。
+   * 编辑器不认 insertText 里的换行符：整段塞进去只会落第一行。
+   * 换行要按 Shift+Enter，无修饰的 Enter 可能直接提交。
+   */
+  private async typeMultiline(text: string): Promise<void> {
+    const lines = text.split('\n')
+    for (const [index, line] of lines.entries()) {
+      if (index > 0) {
+        await this.channel.pressKey('Enter', 'Enter', 13, 8)
+        await sleep(150)
+      }
+      if (line !== '') {
+        await this.channel.insertText(line)
+      }
     }
   }
 
@@ -531,10 +554,10 @@ export class CommentBox {
     }
     await this.clickPoint(editor)
     await sleep(600)
-    await this.channel.insertText(text)
+    await this.typeMultiline(text)
     await sleep(800)
     const typed = await this.replyTypedText(contains)
-    if (!typed.includes(text.slice(0, 20))) {
+    if (!typed.includes(firstLine(text).slice(0, 20))) {
       throw new OpsdeckError('REPLY_POST_FAILED', `回复没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
     }
 
