@@ -1,0 +1,120 @@
+/**
+ * 登录。
+ *
+ * 登录态只有一个来源：专用 Chrome 的 profile。工具不导出 cookie，不写凭据文件。
+ * 判据是导航接口返回 isLogin。cookie 出现只算「可能登录了」，还要问一次接口。
+ */
+
+import type { ChromeHandle } from '../console/chrome.js'
+import { ensureChrome } from '../console/chrome.js'
+import { sleep } from '../console/cdp-channel.js'
+import { minimizeWindow, openExistingPage, restoreWindow } from '../console/tabs.js'
+import { loginRequiredError, OpsdeckError } from '../errors.js'
+import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
+import { readJsonByNavigation } from '../read/raw.js'
+
+export interface LoginState {
+  loggedIn: boolean
+  uname: string | null
+  mid: number | null
+  level: number | null
+}
+
+interface NavPayload {
+  code: number
+  message: string
+  data: Record<string, unknown>
+}
+
+export async function readLoginState(channel: Parameters<typeof readJsonByNavigation>[0]): Promise<LoginState> {
+  const payload = await readJsonByNavigation<NavPayload>(channel, NAV_ENDPOINT)
+  const data = payload.data ?? {}
+  return {
+    loggedIn: data['isLogin'] === true,
+    uname: typeof data['uname'] === 'string' ? data['uname'] : null,
+    mid: typeof data['mid'] === 'number' ? data['mid'] : null,
+    level: typeof data['level'] === 'number' ? data['level'] : null,
+  }
+}
+
+/** 只看 cookie 是否出现。不导航：等人登录时页面必须留在登录页。 */
+export async function hasLoginCookies(channel: Parameters<typeof readJsonByNavigation>[0]): Promise<boolean> {
+  const cookies = await channel.cookies(COOKIE_PROBE_URL)
+  const names = new Set(cookies.map((cookie) => cookie.name))
+  return SESSION_COOKIE_NAMES.every((name) => names.has(name))
+}
+
+export interface LoginReport {
+  loggedIn: boolean
+  uname: string | null
+  mid: number | null
+  handle: ChromeHandle
+}
+
+/** 只探一次登录态。不还原窗口，不等登录。 */
+export async function checkLogin(account: string): Promise<LoginReport> {
+  const handle = await ensureChrome(account, SITE_HOME_URL)
+  const tab = await openExistingPage(handle.debugBase, SITE_HOME_URL)
+  try {
+    const state = await readLoginState(tab.channel)
+    return { loggedIn: state.loggedIn, uname: state.uname, mid: state.mid, handle }
+  } finally {
+    tab.channel.close()
+  }
+}
+
+export interface EnsureLoggedInOptions {
+  timeoutMs?: number
+  onLoginRequired?: (handle: ChromeHandle) => void
+}
+
+/**
+ * 保证专用 Chrome 里已登录。没登录就把窗口还原，等人扫码。
+ * 超时不算异常路径：它是需要人工，退 2。
+ */
+export async function ensureLoggedIn(account: string, options: EnsureLoggedInOptions = {}): Promise<LoginReport> {
+  const { timeoutMs = 1_800_000, onLoginRequired } = options
+  const handle = await ensureChrome(account, SITE_HOME_URL)
+  const tab = await openExistingPage(handle.debugBase, SITE_HOME_URL)
+  try {
+    let state = await readLoginState(tab.channel)
+    if (!state.loggedIn) {
+      await tab.channel.navigate(SITE_LOGIN_URL)
+      await restoreWindow(tab)
+      onLoginRequired?.(handle)
+      state = await waitForLogin(tab.channel, tab, timeoutMs)
+    }
+    await tab.channel.navigate(SITE_HOME_URL)
+    await minimizeWindow(tab)
+    return { loggedIn: true, uname: state.uname, mid: state.mid, handle }
+  } finally {
+    tab.channel.close()
+  }
+}
+
+async function waitForLogin(
+  channel: Parameters<typeof readJsonByNavigation>[0],
+  tab: Awaited<ReturnType<typeof openExistingPage>>,
+  timeoutMs: number,
+): Promise<LoginState> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await sleep(2_000)
+    if (!(await hasLoginCookies(channel))) continue
+    // cookie 出现不等于有效：等 1 秒再问接口，别把人留在 JSON 页。
+    await sleep(1_000)
+    const probe = await readLoginState(channel)
+    if (probe.loggedIn) return probe
+    await tab.channel.navigate(SITE_LOGIN_URL)
+  }
+  throw new OpsdeckError('LOGIN_TIMEOUT', '等待登录超时。人没有在窗口里完成扫码。', 2)
+}
+
+/** 写操作前的守卫：没登录就别继续，直接退 2。 */
+export async function requireLogin(account: string): Promise<LoginReport> {
+  const report = await checkLogin(account)
+  if (!report.loggedIn) {
+    throw loginRequiredError(`账号 ${account} 的专用 Chrome 没有登录态。先运行：opsdeck login --account ${account}`)
+  }
+  return report
+}
