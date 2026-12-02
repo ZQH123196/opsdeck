@@ -17,11 +17,14 @@ import {
   CREATION_DECLARATION_ITEMS,
   DESCRIPTION_EDITOR,
   PARTITION_ITEMS,
+  PARTITION_CONTROLLER,
   TAG_CHIPS,
   TAG_INPUT,
   TITLE_INPUT,
   UPLOAD_PAGE_URL,
   VIDEO_FILE_INPUT,
+  VISIBILITY_CONTAINER,
+  VISIBILITY_LABELS,
 } from './selectors.js'
 
 const JS_FIND_FORM = `
@@ -98,6 +101,12 @@ const JS_TAG_INPUT_VM = `
   const vm = [...document.querySelectorAll('*')].map(el => el.__vue__)
     .find(item => item && item.$options && item.$options.name === 'TagInput');
 `
+
+const JS_OPEN_PARTITION_PANEL = `(() => {
+  const vm = document.querySelector('.select-container');
+  if (!vm || !vm.__vue__) return null;
+  return Boolean(vm.__vue__.$data.dropComp);
+})()`
 
 export interface FormSnapshot {
   title: string
@@ -295,6 +304,96 @@ export class UploadPage {
   }
 
   // ---------- 视频上传 ----------
+
+  // ---------- 选择字段 ----------
+
+  /** 创作声明。选项由页面给出，不在选项里就是配置错。 */
+  async setDeclaration(label: string): Promise<void> {
+    const state = await this.snapshot()
+    if (state.declaration === label) return
+    const options = await this.declarationOptions()
+    if (!options.includes(label)) {
+      throw fieldWriteError(`创作声明里没有「${label}」。可选 ${options.join('、')}`)
+    }
+    const clicked = await this.channel.evaluate(`(() => {
+  const target = ${JSON.stringify(label)};
+  const item = [...document.querySelectorAll('${CREATION_DECLARATION_ITEMS}')]
+    .find(li => (li.innerText || '').trim() === target);
+  if (!item) return false;
+  item.click();
+  return true;
+})()`)
+    if (clicked !== true) {
+      throw fieldWriteError(`点不到创作声明「${label}」。`)
+    }
+    await sleep(600)
+    const after = await this.snapshot()
+    if (after.declaration !== label) {
+      throw fieldWriteError(`创作声明回读不一致：期望 ${label}，实际 ${after.declaration ?? '空'}`)
+    }
+  }
+
+  /** 打开分区面板。已经打开就不重复点。 */
+  async openPartitionPanel(): Promise<void> {
+    const opened = await this.channel.evaluate(JS_OPEN_PARTITION_PANEL)
+    if (opened === null || opened === undefined) {
+      throw fieldWriteError('找不到分区选择器。')
+    }
+    if (opened === true) return
+    if (!(await this.channel.click(PARTITION_CONTROLLER))) {
+      throw fieldWriteError('点不到分区选择器。')
+    }
+    await sleep(800)
+  }
+
+  async setPartition(name: string): Promise<void> {
+    const state = await this.snapshot()
+    if (state.partition === name) return
+    const options = await this.partitionOptions()
+    if (!options.includes(name)) {
+      throw fieldWriteError(`分区里没有「${name}」。可选 ${options.join('、')}`)
+    }
+    await this.openPartitionPanel()
+    const clicked = await this.channel.evaluate(`(() => {
+  const item = document.querySelector(${JSON.stringify(`${PARTITION_ITEMS}[title="${name}"]`)});
+  if (!item) return false;
+  item.click();
+  return true;
+})()`)
+    if (clicked !== true) {
+      throw fieldWriteError(`点不到分区「${name}」。`)
+    }
+    await sleep(800)
+    const after = await this.snapshot()
+    if (after.partition !== name) {
+      throw fieldWriteError(`分区回读不一致：期望 ${name}，实际 ${after.partition ?? '空'}`)
+    }
+  }
+
+  /** 可见范围。只支持公开可见与仅自己可见两档。 */
+  async setVisibility(visibility: 'public' | 'self'): Promise<void> {
+    const label = VISIBILITY_LABELS[visibility]
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const state = await this.snapshot()
+      if (state.visibility === visibility) return
+      const clicked = await this.channel.evaluate(`(() => {
+  const target = ${JSON.stringify(label)};
+  const containers = [...document.querySelectorAll('${VISIBILITY_CONTAINER}')];
+  const item = containers.find(el => (el.innerText || '').trim().startsWith(target));
+  if (!item) return false;
+  item.click();
+  return true;
+})()`)
+      if (clicked !== true) {
+        throw fieldWriteError(`点不到可见范围「${label}」。`)
+      }
+      await sleep(800)
+    }
+    const after = await this.snapshot()
+    if (after.visibility !== visibility) {
+      throw fieldWriteError(`可见范围回读不一致：期望 ${visibility}，实际 ${after.visibility ?? '空'}`)
+    }
+  }
 
   /** 把 Windows 侧的视频文件塞进上传控件。 */
   async attachVideo(windowsPath: string): Promise<void> {
