@@ -6,10 +6,10 @@
  * 不改站点数据，不写运行记录。
  */
 
-import { sleep } from '../src/console/cdp-channel.js'
 import { ensureChrome } from '../src/console/chrome.js'
 import { closeTab, minimizeWindow, openTab } from '../src/console/tabs.js'
 import { SITE_HOME_URL } from '../src/page/site.js'
+import { sleep } from '../src/util/poll.js'
 
 const account = process.argv[2] ?? 'main'
 

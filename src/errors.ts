@@ -70,3 +70,13 @@ export function loginRequiredError(message: string): OpsdeckError {
 export function humanRequiredError(message: string): OpsdeckError {
   return new OpsdeckError('HUMAN_REQUIRED', message, EXIT_HUMAN_REQUIRED)
 }
+
+/** 页面没到可用状态。重试或等人处理。 */
+export function pageNotReadyError(message: string): OpsdeckError {
+  return new OpsdeckError('PAGE_NOT_READY', message)
+}
+
+/** 字段写入后回读不一致。 */
+export function fieldWriteError(message: string): OpsdeckError {
+  return new OpsdeckError('FIELD_WRITE_FAILED', message)
+}

@@ -17,8 +17,9 @@ import { crc32 } from 'node:zlib'
 
 import { OpsdeckError } from '../errors.js'
 import { requestJson } from '../util/http.js'
+import { sleep } from '../util/poll.js'
 
-import { CdpChannel, sleep } from './cdp-channel.js'
+import { CdpChannel } from './cdp-channel.js'
 import { assertSupportedPlatform, detectWsl, isNativeWindows, toWindowsPath, windowsLocalAppData } from './platform.js'
 
 const CHROME_CANDIDATES_WSL = [

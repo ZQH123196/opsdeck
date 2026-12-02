@@ -1,0 +1,364 @@
+/**
+ * 投稿页的页面模型。
+ *
+ * 页面是 Vue 2 微应用，控件分三类，各走一条通道：
+ * - 原生输入框：原生 setter 加 input 事件。
+ * - 富文本（简介）：聚焦后走 CDP 文本插入，编辑器只认真实输入。
+ * - 自绘控件（创作声明、分区、可见范围、定时发布）：直接触达组件或节点。
+ *
+ * 不猜。每次写入都回读权威状态，读不到或对不上立刻抛错。
+ */
+
+import type { CdpChannel } from '../console/cdp-channel.js'
+import { fieldWriteError, OpsdeckError, pageNotReadyError } from '../errors.js'
+import { sleep } from '../util/poll.js'
+
+import {
+  CREATION_DECLARATION_ITEMS,
+  DESCRIPTION_EDITOR,
+  PARTITION_ITEMS,
+  TAG_CHIPS,
+  TAG_INPUT,
+  TITLE_INPUT,
+  UPLOAD_PAGE_URL,
+  VIDEO_FILE_INPUT,
+} from './selectors.js'
+
+const JS_FIND_FORM = `
+  const form = [...document.querySelectorAll('*')].map(e => e.__vue__)
+    .find(v => v && v.$data && 'tid' in v.$data && 'title' in v.$data && 'custom_tags' in v.$data);
+`
+
+const JS_FIND_RECORD = `
+  const holder = [...document.querySelectorAll('*')].map(e => e.__vue__)
+    .find(v => v && v.$data && Array.isArray(v.$data.record) && v.$data.record.length > 0);
+  const record = holder ? holder.$data.record[holder.$data.record.length - 1] : null;
+`
+
+const JS_FIND_PARTITION = `
+  const partitionEl = document.querySelector('.video-human-type');
+  const partitionVm = partitionEl && partitionEl.__vue__;
+`
+
+const JS_FIND_STATEMENT = `
+  const statementEl = document.querySelector('.statement-content .bcc-select');
+  const statementVm = statementEl && statementEl.__vue__;
+`
+
+const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION}${JS_FIND_STATEMENT}
+  if (!form) return null;
+  const cover = document.querySelector('.cover-slot .cover-img');
+  const coverStyle = cover ? (cover.style.backgroundImage || '') : '';
+  const coverMatch = coverStyle.match(/url\\("?([^")]+)"?\\)/);
+  const schedule = document.querySelector('.time-container');
+  return {
+    title: form.title || '',
+    description: form.desc || '',
+    tags: [...document.querySelectorAll('.label-item-v2-container')]
+      .map(chip => (chip.innerText || '').trim()).filter(Boolean),
+    partition: partitionVm && partitionVm.selected ? partitionVm.selected.name : null,
+    partitionId: partitionVm ? (partitionVm.$props.value || null) : null,
+    declaration: statementVm ? statementVm.selectedLabel || null : null,
+    visibility: record && typeof record.isOnlySelf === 'number'
+      ? (record.isOnlySelf ? 'self' : 'public') : null,
+    scheduledAt: form.dtime ? new Date(form.dtime * 1000).toISOString() : null,
+    scheduleText: schedule ? schedule.innerText.replace(/\\s+/g, ' ').slice(0, 80) : '',
+    coverUrl: coverMatch ? coverMatch[1] : null,
+    videoFiles: record && Array.isArray(record.videos)
+      ? record.videos.map(v => v.fileTitle || v.filename || '') : [],
+    submittedPartition: record && record.tid !== undefined ? record.tid : null,
+  };
+})()`
+
+const JS_PAGE_STATUS = `(() => {
+  const text = document.body.innerText;
+  const done = (text.match(/上传完成/g) || []).length;
+  const percents = (text.match(/\\d{1,3}%/g) || []);
+  const submit = [...document.querySelectorAll('span,div,button')]
+    .filter(e => (e.innerText || '').trim() === '立即投稿');
+  return {
+    done,
+    percents: percents.slice(0, 6),
+    submitVisible: submit.some(e => e.getBoundingClientRect().width > 0),
+    text: text.slice(0, 300),
+  };
+})()`
+
+const JS_DECLARATION_OPTIONS = `(() => {${JS_FIND_STATEMENT}
+  if (!statementVm) return [];
+  return [...document.querySelectorAll('${CREATION_DECLARATION_ITEMS}')].map(li => (li.innerText || '').trim());
+})()`
+
+const JS_PARTITION_OPTIONS = `(() => {${JS_FIND_PARTITION}
+  if (!partitionVm) return [];
+  return (partitionVm.humanTypeList || []).map(item => item.name);
+})()`
+
+const JS_TAG_INPUT_VM = `
+  const vm = [...document.querySelectorAll('*')].map(el => el.__vue__)
+    .find(item => item && item.$options && item.$options.name === 'TagInput');
+`
+
+export interface FormSnapshot {
+  title: string
+  description: string
+  tags: string[]
+  partition: string | null
+  partitionId: number | null
+  declaration: string | null
+  visibility: 'public' | 'self' | null
+  scheduledAt: string | null
+  scheduleText: string
+  coverUrl: string | null
+  videoFiles: string[]
+  submittedPartition: number | null
+}
+
+export interface UploadStatus {
+  done: number
+  percents: string[]
+  submitVisible: boolean
+  text: string
+}
+
+export interface UploadSample {
+  seconds: number
+  done: number
+  percents: string[]
+}
+
+export interface UploadProgress {
+  seconds: number
+  samples: UploadSample[]
+}
+
+export class UploadPage {
+  readonly channel: CdpChannel
+
+  constructor(channel: CdpChannel) {
+    this.channel = channel
+  }
+
+  /** 打开投稿页。页面上可能弹一个提示，关掉再继续。 */
+  static async open(channel: CdpChannel): Promise<UploadPage> {
+    const page = new UploadPage(channel)
+    await channel.navigate(UPLOAD_PAGE_URL)
+    await sleep(2_500)
+    await channel.clickText('知道了')
+    await sleep(500)
+    return page
+  }
+
+  async snapshot(): Promise<FormSnapshot> {
+    const raw = await this.channel.evaluate(JS_SNAPSHOT)
+    if (raw === null || raw === undefined) {
+      throw pageNotReadyError('找不到投稿表单。页面可能不在投稿页。')
+    }
+    const data = raw as Record<string, unknown>
+    const visibility = data['visibility']
+    return {
+      title: readString(data['title']),
+      description: readString(data['description']),
+      tags: readStringArray(data['tags']),
+      partition: readNullableString(data['partition']),
+      partitionId: readNullableNumber(data['partitionId']),
+      declaration: readNullableString(data['declaration']),
+      visibility: visibility === 'self' || visibility === 'public' ? visibility : null,
+      scheduledAt: readNullableString(data['scheduledAt']),
+      scheduleText: readString(data['scheduleText']),
+      coverUrl: readNullableString(data['coverUrl']),
+      videoFiles: readStringArray(data['videoFiles']),
+      submittedPartition: readNullableNumber(data['submittedPartition']),
+    }
+  }
+
+  async declarationOptions(): Promise<string[]> {
+    return readStringArray(await this.channel.evaluate(JS_DECLARATION_OPTIONS))
+  }
+
+  async partitionOptions(): Promise<string[]> {
+    return readStringArray(await this.channel.evaluate(JS_PARTITION_OPTIONS))
+  }
+
+  // ---------- 文本字段 ----------
+
+  async setTitle(title: string): Promise<void> {
+    if (!(await this.channel.setValue(TITLE_INPUT, title))) {
+      throw fieldWriteError('找不到标题输入框。')
+    }
+    await sleep(400)
+    const state = await this.snapshot()
+    if (state.title !== title) {
+      throw fieldWriteError(`标题回读不一致：期望 ${JSON.stringify(title)}，实际 ${JSON.stringify(state.title)}`)
+    }
+  }
+
+  async setDescription(description: string): Promise<void> {
+    const before = await this.snapshot()
+    if (before.description === description) return
+    if (!(await this.channel.click(DESCRIPTION_EDITOR))) {
+      throw fieldWriteError('找不到简介编辑器。')
+    }
+    await sleep(300)
+    if (before.description !== '') {
+      // 全选旧内容再覆盖。编辑器不认直接赋值。
+      await this.channel.pressKey('a', 'KeyA', 65, 2)
+      await sleep(200)
+    }
+    await this.channel.insertText(description)
+    await sleep(500)
+    const after = await this.snapshot()
+    if (after.description.trim() !== description.trim()) {
+      throw fieldWriteError(
+        `简介回读不一致：期望 ${JSON.stringify(description.slice(0, 20))}，实际 ${JSON.stringify(after.description.slice(0, 20))}`,
+      )
+    }
+  }
+
+  /**
+   * 标签按配置定死。站点会自己塞推荐标签，配置没写的一律删掉。
+   * 键盘添加不保证一次到位，每个标签都要回读确认。
+   */
+  async setTags(tags: string[]): Promise<void> {
+    for (const tag of tags) {
+      await this.addTag(tag)
+    }
+    await this.dropTags(tags)
+    const state = await this.snapshot()
+    const expected = [...tags].sort()
+    const actual = [...state.tags].sort()
+    if (expected.join('\u0000') !== actual.join('\u0000')) {
+      throw fieldWriteError(`标签回读不一致：期望 ${expected.join(',')}，实际 ${actual.join(',')}`)
+    }
+  }
+
+  async addTag(tag: string): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const state = await this.snapshot()
+      if (state.tags.includes(tag)) return
+      if (!(await this.channel.click(TAG_INPUT))) {
+        throw fieldWriteError('找不到标签输入框。')
+      }
+      await sleep(150)
+      await this.channel.setValue(TAG_INPUT, '')
+      await this.channel.setValue(TAG_INPUT, tag)
+      await sleep(350)
+      await this.channel.pressKey('Enter', 'Enter', 13)
+      await sleep(500)
+    }
+    const state = await this.snapshot()
+    if (state.tags.includes(tag)) return
+    // 键盘路径没成，改走组件自己的添加方法。
+    await this.channel.evaluate(`(() => {${JS_TAG_INPUT_VM}
+  if (!vm || typeof vm.setCustomTag !== 'function') return false;
+  vm.setCustomTag(${JSON.stringify(tag)});
+  return true;
+})()`)
+    await sleep(1_000)
+    const after = await this.snapshot()
+    if (!after.tags.includes(tag)) {
+      throw fieldWriteError(`标签「${tag}」没写进去。当前 ${after.tags.join(',')}`)
+    }
+  }
+
+  /** 删掉配置里没有的标签。按名字删，不按位置。 */
+  async dropTags(keep: string[]): Promise<void> {
+    const wanted = new Set(keep)
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const state = await this.snapshot()
+      const extras = state.tags.filter((tag) => !wanted.has(tag))
+      const [target] = extras
+      if (target === undefined) return
+      const called = await this.channel.evaluate(`(() => {${JS_TAG_INPUT_VM}
+  if (vm && typeof vm.deleteTag === 'function') {
+    vm.deleteTag(${JSON.stringify(target)});
+    return true;
+  }
+  const chips = [...document.querySelectorAll('${TAG_CHIPS}')];
+  const chip = chips.find(item => (item.innerText || '').trim() === ${JSON.stringify(target)});
+  if (!chip) return false;
+  const kill = chip.querySelector('svg');
+  if (!kill) return false;
+  kill.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+  return true;
+})()`)
+      if (called !== true) {
+        throw fieldWriteError(`删不掉推荐标签「${target}」。`)
+      }
+      await sleep(600)
+      const after = await this.snapshot()
+      if (after.tags.includes(target)) {
+        throw fieldWriteError(`删不掉推荐标签「${target}」，站点没响应对删除。`)
+      }
+    }
+    throw fieldWriteError('标签删不干净，站点一直在补推荐标签。')
+  }
+
+  // ---------- 视频上传 ----------
+
+  /** 把 Windows 侧的视频文件塞进上传控件。 */
+  async attachVideo(windowsPath: string): Promise<void> {
+    if (!(await this.channel.setFileInput(VIDEO_FILE_INPUT, [windowsPath]))) {
+      throw fieldWriteError('上传页找不到视频文件输入框。')
+    }
+  }
+
+  async pageStatus(): Promise<UploadStatus> {
+    const raw = await this.channel.evaluate(JS_PAGE_STATUS)
+    const data = (raw ?? {}) as Record<string, unknown>
+    return {
+      done: typeof data['done'] === 'number' ? data['done'] : 0,
+      percents: readStringArray(data['percents']),
+      submitVisible: data['submitVisible'] === true,
+      text: readString(data['text']),
+    }
+  }
+
+  /** 等所有文件上传完成。按秒采样，运行记录里用得上。 */
+  async waitUploaded(
+    expected: number,
+    options: { timeoutMs?: number; onSample?: (sample: UploadSample) => void } = {},
+  ): Promise<UploadProgress> {
+    const { timeoutMs = 3_600_000, onSample } = options
+    const started = Date.now()
+    const samples: UploadSample[] = []
+    while (Date.now() - started < timeoutMs) {
+      const status = await this.pageStatus()
+      const sample: UploadSample = {
+        seconds: round((Date.now() - started) / 1_000),
+        done: status.done,
+        percents: status.percents,
+      }
+      samples.push(sample)
+      onSample?.(sample)
+      if (status.done >= expected) {
+        return { seconds: round((Date.now() - started) / 1_000), samples }
+      }
+      await sleep(1_000)
+    }
+    throw new OpsdeckError('VIDEO_UPLOAD_TIMEOUT', '等待视频上传完成超时。')
+  }
+}
+
+export { UPLOAD_PAGE_URL, PARTITION_ITEMS }
+
+function round(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function readString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function readNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' ? value : null
+}
+
+function readStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
+}

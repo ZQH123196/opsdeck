@@ -6,6 +6,7 @@
  */
 
 import { OpsdeckError } from '../errors.js'
+import { sleep } from '../util/poll.js'
 
 export interface CdpEventFrame {
   method: string
@@ -253,13 +254,14 @@ export class CdpChannel {
     await this.send('Input.insertText', { text })
   }
 
-  async pressKey(key: string, code: string, virtualKeyCode: number): Promise<void> {
+  async pressKey(key: string, code: string, virtualKeyCode: number, modifiers = 0): Promise<void> {
     for (const type of ['keyDown', 'keyUp']) {
       await this.send('Input.dispatchKeyEvent', {
         type,
         key,
         code,
         windowsVirtualKeyCode: virtualKeyCode,
+        modifiers,
       })
     }
   }
@@ -339,8 +341,4 @@ export class CdpChannel {
       waiter.reject(error)
     }
   }
-}
-
-export function sleep(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }

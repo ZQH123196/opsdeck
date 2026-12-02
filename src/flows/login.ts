@@ -7,11 +7,11 @@
 
 import type { ChromeHandle } from '../console/chrome.js'
 import { ensureChrome } from '../console/chrome.js'
-import { sleep } from '../console/cdp-channel.js'
 import { minimizeWindow, openExistingPage, restoreWindow } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
 import { readJsonByNavigation } from '../read/raw.js'
+import { sleep } from '../util/poll.js'
 
 export interface LoginState {
   loggedIn: boolean
