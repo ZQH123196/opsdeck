@@ -23,6 +23,7 @@ import {
   PARTITION_CONTROLLER,
   SCHEDULE_SECTION,
   SCHEDULE_SWITCH,
+  SUBMIT_BUTTON,
   TAG_CHIPS,
   TAG_INPUT,
   TITLE_INPUT,
@@ -150,6 +151,13 @@ export interface UploadSample {
 export interface UploadProgress {
   seconds: number
   samples: UploadSample[]
+}
+
+export interface SubmitResult {
+  ok: boolean
+  marker: string | null
+  bvid: string | null
+  url: string
 }
 
 export class UploadPage {
@@ -585,6 +593,58 @@ export class UploadPage {
       await sleep(1_000)
     }
     throw new OpsdeckError('VIDEO_UPLOAD_TIMEOUT', '等待视频上传完成超时。')
+  }
+
+  // ---------- 投递 ----------
+
+  /** 点「立即投稿」。投递结果要靠 waitSubmitResult 判，不能只看按钮。 */
+  async submit(): Promise<void> {
+    const clicked = await this.channel.evaluate(`(() => {
+  const el = document.querySelector(${JSON.stringify(SUBMIT_BUTTON)});
+  if (!el) return false;
+  el.click();
+  return true;
+})()`)
+    if (clicked !== true) {
+      throw fieldWriteError('找不到「立即投稿」按钮。')
+    }
+  }
+
+  /**
+   * 等投递结果。
+   * 成功判据是页面出现成功文案，或表单整块消失。站点投递成功后不给 BV 号，
+   * BV 要从提交接口的应答里取，再用作品列表核对。
+   */
+  async waitSubmitResult(timeoutMs = 120_000): Promise<SubmitResult> {
+    const markers = ['恭喜你上传第一个稿件', '投稿成功', '投递成功', '再投一个']
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const raw = await this.channel.evaluate(`(() => {
+  const text = document.body.innerText;
+  const markers = ${JSON.stringify(markers)};
+  const hit = markers.find(marker => text.includes(marker)) || null;
+  const match = text.match(/BV[0-9A-Za-z]{10}/);
+  return {
+    marker: hit,
+    bvid: match ? match[0] : null,
+    formGone: !document.querySelector(${JSON.stringify(SUBMIT_BUTTON)}),
+    url: location.href,
+  };
+})()`)
+      const data = (raw ?? {}) as Record<string, unknown>
+      const marker = typeof data['marker'] === 'string' ? data['marker'] : null
+      const formGone = data['formGone'] === true
+      if (marker !== null || formGone) {
+        return {
+          ok: true,
+          marker,
+          bvid: typeof data['bvid'] === 'string' ? data['bvid'] : null,
+          url: typeof data['url'] === 'string' ? data['url'] : '',
+        }
+      }
+      await sleep(2_000)
+    }
+    throw new OpsdeckError('PUBLISH_UNCONFIRMED', '提交后没有等到结果。')
   }
 }
 

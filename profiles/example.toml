@@ -1,0 +1,24 @@
+# 投稿配置示例。
+# 路径写法：绝对路径、相对本文件的路径、$HOME/ 与 $OPSDECK_HOME/ 前缀。
+# 只允许一个视频：多 P 投稿还没实现。
+
+[account]
+id = "main"
+
+[files]
+videos = ["/path/to/video.mp4"]
+# cover = "/path/to/cover.png"
+
+[form]
+title = "丰饶之主 第1章"
+partition = "知识"
+declaration = "含AI生成内容"
+tags = ["有声书", "小说"]
+description = """本稿为自动投稿流程的功能测试。
+
+测试期仅自己可见。"""
+
+[publish]
+visibility = "self"
+mode = "schedule"
+at = "2026-12-03 12:00"
