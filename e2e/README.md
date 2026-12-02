@@ -7,7 +7,7 @@
 
 ## 2. 授权
 
-三个环境变量缺一个，全部端到端用例跳过，退出码仍是 0。
+下面的变量缺任何一个对应的用例，那组用例跳过，退出码仍是 0。
 
 ```bash
 export OPSDECK_E2E=1
@@ -22,7 +22,7 @@ pnpm test:e2e
 |---|---|
 | `OPSDECK_E2E` | 放行开关，只有 `1` 有效 |
 | `OPSDECK_E2E_ACCOUNT` | 用哪个账号的专用 Chrome |
-| `OPSDECK_E2E_MAX_WRITES` | 本次允许的写操作次数上限 |
+| `OPSDECK_E2E_MAX_WRITES` | 本次允许的写操作次数上限，正整数 |
 | `OPSDECK_E2E_CONFIG` | 投稿用例用的配置，必须仅自己可见 |
 | `OPSDECK_E2E_VIDEO` | 评论用例用的作品，必须自己可访问 |
 

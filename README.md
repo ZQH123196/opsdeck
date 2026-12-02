@@ -46,7 +46,7 @@ pnpm dev login
 # 2. 体检
 pnpm dev doctor
 
-# 3. 预演一次投稿（只校验配置）
+# 3. 预演一次投稿（只校验配置；先把 example.toml 里的路径与时间改成自己的）
 pnpm dev upload profiles/example.toml --dry-run
 
 # 4. 真投一次
@@ -83,6 +83,9 @@ pnpm dev tui
 只支持 WSL2 加 Windows Chrome。其他平台启动即报错，退出码 2。
 
 原因：Chrome 的 user-data-dir 必须落 Windows 本地盘；文件输入要 Windows 路径；最小化启动靠 PowerShell。
+
+WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连到该端口的人可以完全控制这个专用 Chrome 的 profile。
+工具不导出 cookie、不写凭据文件，运行记录里的签名参数落盘前已脱敏；但端口暴露本身要由使用者自己控制。
 
 ## 非目标
 
