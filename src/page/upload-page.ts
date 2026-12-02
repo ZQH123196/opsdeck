@@ -437,6 +437,7 @@ export class UploadPage {
    * 「完成」至少要点两次：第一次触发同步询问，同步完再点一次才关窗。
    */
   private async uploadCover(windowsPath: string, opener: string): Promise<string> {
+    const before = (await this.snapshot()).coverUrl
     const opened = await this.channel.evaluate(`(() => {
   const el = document.querySelector(${JSON.stringify(opener)});
   if (!el) return false;
@@ -470,6 +471,9 @@ export class UploadPage {
     const state = await this.snapshot()
     if (state.coverUrl === null || state.coverUrl === '') {
       throw fieldWriteError('封面没有落到表单上。')
+    }
+    if (state.coverUrl === before) {
+      throw fieldWriteError('封面地址没有变化，这次上传可能没生效。')
     }
     return state.coverUrl
   }

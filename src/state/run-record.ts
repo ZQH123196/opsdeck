@@ -20,6 +20,8 @@ export interface RunRecord {
   seconds: number
   ok: boolean
   error?: string
+  /** 失败时的错误码。记录里不只有一句人话。 */
+  errorCode?: string
   /** 记录本身落盘失败时的原因。 */
   runDirError?: string | null
   [key: string]: unknown

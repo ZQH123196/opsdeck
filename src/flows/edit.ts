@@ -8,7 +8,7 @@ import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { OpsdeckError } from '../errors.js'
+import { isOpsdeckError, OpsdeckError } from '../errors.js'
 import { openEditPage } from '../page/edit-page.js'
 import { ARCHIVE_MANAGER_URL } from '../page/selectors.js'
 import { requireLogin } from './login.js'
@@ -129,6 +129,7 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
   } catch (error) {
     record.ok = false
     record.error = error instanceof Error ? error.message : String(error)
+    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
     throw error
   } finally {
     const finishedAtMilliseconds = Date.now()

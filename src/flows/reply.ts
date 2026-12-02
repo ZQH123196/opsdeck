@@ -8,7 +8,7 @@ import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { OpsdeckError } from '../errors.js'
+import { isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import { SITE_HOME_URL } from '../page/site.js'
@@ -79,6 +79,7 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
   } catch (error) {
     record.ok = false
     record.error = error instanceof Error ? error.message : String(error)
+    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
     throw error
   } finally {
     const finishedAtMilliseconds = Date.now()

@@ -9,7 +9,7 @@ import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
-import { configError, humanRequiredError, OpsdeckError } from '../errors.js'
+import { configError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
 import { UploadPage } from '../page/upload-page.js'
 import { requireLogin } from './login.js'
@@ -162,6 +162,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   } catch (error) {
     record.ok = false
     record.error = error instanceof Error ? error.message : String(error)
+    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
     throw error
   } finally {
     const finishedAtMilliseconds = Date.now()
