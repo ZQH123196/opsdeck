@@ -7,7 +7,7 @@
 import type { ConsoleChannel } from '../console/ports.js'
 import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
 import { configError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
@@ -69,7 +69,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   await requireLogin(config.account)
 
   const handle = await ensureChrome(config.account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, 'about:blank')
+  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('publish'))
   const record: PublishRecord = {
     kind: 'publish',
     startedAt,
@@ -175,10 +175,11 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
     }
-    tab.channel.close()
-    if (!keepPage) {
+    if (keepPage) {
+      tab.channel.close()
+    } else {
       try {
-        await closeTab(handle.debugBase, tab.targetId)
+        await tab.close()
       } catch {
         // 标签页关不掉不影响结果。
       }

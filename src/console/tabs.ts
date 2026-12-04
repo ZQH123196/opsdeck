@@ -11,10 +11,15 @@
  * 页面层、流程层、读采集层只依赖那个端口。
  */
 
+import { join } from 'node:path'
+import { mcpEnabled, stateRoot } from '../config/paths.js'
 import { OpsdeckError } from '../errors.js'
+import { beijingNowText } from '../util/time.js'
 import { sleep } from '../util/poll.js'
 import { requestJson } from '../util/http.js'
 
+import { chromium } from 'playwright'
+import { createEmbeddedMcp, type EmbeddedMcp } from './mcp-embed.js'
 import { createPlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
 
@@ -31,6 +36,27 @@ export interface Tab {
   targetId: string
   /** 该标签页所在浏览器的调试根地址。改窗口状态要用它。 */
   debugBase: string
+  /** 内嵌 MCP。只有打开开关时才存在。 */
+  mcp?: EmbeddedMcp
+  /** 关掉标签页通道与内嵌 MCP，再关标签页。写操作收尾都走它。 */
+  close(): Promise<void>
+}
+
+/** 开页时可选挂上内嵌 MCP。给了目录才挂：MCP 的调用记录与自动命名产物落这里。 */
+export interface OpenTabOptions {
+  readonly mcpLogDir?: string
+}
+
+/**
+ * 本次写操作的 MCP 目录。
+ *
+ * 判据：MCP 调用是这一次写操作的一部分，记录不该跨运行聚合。
+ * 目录按「哪类操作 + 启动时刻」命名，与运行记录的目录风格一致，便于对照。
+ */
+export function mcpLogDirFor(kind: string): { readonly mcpLogDir?: string } {
+  if (!mcpEnabled()) return {}
+  const stamp = beijingNowText().replaceAll('-', '').replaceAll(':', '').replace(' ', '-')
+  return { mcpLogDir: join(stateRoot(), 'mcp', kind, stamp) }
 }
 
 export async function listPages(debugBase: string): Promise<PageTarget[]> {
@@ -112,7 +138,11 @@ async function openTabChannel(debugBase: string, targetId: string): Promise<Cons
 }
 
 /** 新开一个后台标签页。窗口保持最小化，也不抢用户正在看的标签页。 */
-export async function openTab(debugBase: string, url = 'about:blank'): Promise<Tab> {
+export async function openTab(
+  debugBase: string,
+  url = 'about:blank',
+  options: OpenTabOptions = {},
+): Promise<Tab> {
   const created = await sendBrowserCommand(debugBase, 'Target.createTarget', { url, background: true })
   const targetId = created['targetId']
   if (typeof targetId !== 'string') {
@@ -120,10 +150,68 @@ export async function openTab(debugBase: string, url = 'about:blank'): Promise<T
   }
   try {
     const channel = await openTabChannel(debugBase, targetId)
-    return { channel, targetId, debugBase }
+    return await finishTab(debugBase, targetId, channel, options)
   } catch (error: unknown) {
     await closeTab(debugBase, targetId).catch(() => undefined)
     throw error
+  }
+}
+
+/**
+ * 组装标签页：按需挂上内嵌 MCP，并把收尾动作绑成一个方法。
+ *
+ * 判据：MCP 与命令面共享同一个浏览器上下文，agent 看到的现场就是命令正在用的现场。
+ * 记录落调用方给的目录，不混进运行记录主文件。
+ */
+async function finishTab(
+  debugBase: string,
+  targetId: string,
+  channel: ConsoleChannel,
+  options: OpenTabOptions,
+): Promise<Tab> {
+  const mcp =
+    options.mcpLogDir === undefined
+      ? undefined
+      : await createEmbeddedMcp({
+          contextProvider: async () => await contextOf(debugBase, targetId),
+          callLogPath: join(options.mcpLogDir, 'calls.jsonl'),
+          outputDir: options.mcpLogDir,
+        })
+  return {
+    channel,
+    targetId,
+    debugBase,
+    ...(mcp === undefined ? {} : { mcp }),
+    close: async () => {
+      channel.close()
+      await mcp?.close()
+      await closeTab(debugBase, targetId)
+    },
+  }
+}
+
+/**
+ * 连一个浏览器级 CDP 连接。
+ *
+ * 内嵌 MCP 需要上下文对象，而上下文只能从连接里取。这里的连接用完即关：
+ * MCP 拿到的上下文仍然跟着浏览器活着，不依赖这条连接。
+ */
+async function connectBrowser(browserUrl: string) {
+  return await chromium.connectOverCDP(browserUrl)
+}
+
+/** 取某个标签页所在的浏览器上下文。MCP 要用它。 */
+async function contextOf(debugBase: string, targetId: string) {
+  const browserUrl = await browserWebSocketUrl(debugBase)
+  const browser = await connectBrowser(browserUrl)
+  try {
+    const [context] = browser.contexts()
+    if (context === undefined) {
+      throw new OpsdeckError('CDP_UNREACHABLE', '连接的浏览器没有任何上下文')
+    }
+    return context
+  } finally {
+    await browser.close().catch(() => undefined)
   }
 }
 
@@ -134,7 +222,15 @@ export async function openExistingPage(debugBase: string, homeUrl: string): Prom
     return await openTab(debugBase, homeUrl)
   }
   const channel = await openTabChannel(debugBase, first.id)
-  return { channel, targetId: first.id, debugBase }
+  return {
+    channel,
+    targetId: first.id,
+    debugBase,
+    // 复用已有页面时只关通道，不关页面：那一页是人的。
+    close: async () => {
+      channel.close()
+    },
+  }
 }
 
 export async function closeTab(debugBase: string, targetId: string): Promise<void> {
