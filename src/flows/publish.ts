@@ -4,10 +4,10 @@
  * 页面知识全在 page 层，这里只负责顺序、计时与留档。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
 import { configError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
@@ -69,7 +69,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   await requireLogin(config.account)
 
   const handle = await ensureChrome(config.account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, 'about:blank')
+  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('publish'))
   const record: PublishRecord = {
     kind: 'publish',
     startedAt,
@@ -175,10 +175,11 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
     }
-    tab.channel.close()
-    if (!keepPage) {
+    if (keepPage) {
+      tab.channel.close()
+    } else {
       try {
-        await closeTab(handle.debugBase, tab.targetId)
+        await tab.close()
       } catch {
         // 标签页关不掉不影响结果。
       }
@@ -187,45 +188,44 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   return record
 }
 
-/** 抓提交请求与应答。请求与应答是浏览器路径与接口路径同源的证据。 */
-export async function captureSubmit(channel: CdpChannel, page: UploadPage): Promise<SubmitCapture> {
-  await channel.send('Network.enable')
-  await page.submit()
+/**
+ * 抓提交请求与应答。请求与应答是浏览器路径与接口路径同源的证据。
+ *
+ * 判据：应答等待必须在动作之前登记。动作之后再登记会漏掉已经发生的应答。
+ * Playwright 只提供这一种形状，所以这里先登记、再点提交、最后取应答。
+ */
+export async function captureSubmit(channel: ConsoleChannel, page: UploadPage): Promise<SubmitCapture> {
   const capture: SubmitCapture = { url: '', method: '', postData: '', bvid: null, code: null, message: null }
-  let requestId: string | undefined
-  const deadline = Date.now() + 25_000
-  while (Date.now() < deadline) {
-    let frame
-    try {
-      frame = await channel.waitEvent('Network.requestWillBeSent', 10_000)
-    } catch {
-      break
+  const waiter = channel.captureResponse(
+    (url, method) =>
+      method === 'POST' && (url.includes('/x/vu/web') || url.includes('submit')),
+    25_000,
+  )
+  let submitted = false
+  try {
+    await page.submit()
+    submitted = true
+  } finally {
+    if (!submitted) {
+      waiter.cancel()
     }
-    const params = (frame.params ?? {}) as Record<string, unknown>
-    const request = (params['request'] ?? {}) as Record<string, unknown>
-    const url = String(request['url'] ?? '')
-    if (request['method'] !== 'POST') continue
-    if (!url.includes('/x/vu/web') && !url.includes('submit')) continue
-    requestId = String(params['requestId'])
-    // 运行记录会进 ~/.opsdeck 并被贴进报告。签名与 csrf 一律脱敏后再落盘。
-    capture.url = redactUrl(url)
-    capture.method = 'POST'
-    capture.postData = redactBody(String(request['postData'] ?? '')).slice(0, 6_000)
-    break
   }
-  if (requestId !== undefined) {
-    const answer = await readSubmitResponse(channel, requestId)
-    if (answer !== null) {
-      capture.bvid = answer.bvid
-      capture.code = answer.code
-      capture.message = answer.message
-      if (answer.code !== 0) {
-        throw new OpsdeckError(
-          'PUBLISH_REJECTED',
-          `站点拒绝投稿：code=${answer.code} ${answer.message ?? ''}`,
-          2,
-        )
-      }
+  const response = await waiter.answer
+  // 运行记录会进 ~/.opsdeck 并被贴进报告。签名与 csrf 一律脱敏后再落盘。
+  capture.url = redactUrl(response.url)
+  capture.method = 'POST'
+  capture.postData = redactBody(response.requestBody).slice(0, 6_000)
+  const answer = parseSubmitAnswer(response.text)
+  if (answer !== null) {
+    capture.bvid = answer.bvid
+    capture.code = answer.code
+    capture.message = answer.message
+    if (answer.code !== 0) {
+      throw new OpsdeckError(
+        'PUBLISH_REJECTED',
+        `站点拒绝投稿：code=${answer.code} ${answer.message ?? ''}`,
+        2,
+      )
     }
   }
   return capture
@@ -237,41 +237,21 @@ interface SubmitAnswer {
   message: string | null
 }
 
-async function readSubmitResponse(channel: CdpChannel, requestId: string): Promise<SubmitAnswer | null> {
-  const deadline = Date.now() + 30_000
-  while (Date.now() < deadline) {
-    let frame
-    try {
-      frame = await channel.waitEvent('Network.responseReceived', 15_000)
-    } catch {
-      return null
-    }
-    const params = (frame.params ?? {}) as Record<string, unknown>
-    if (String(params['requestId']) !== requestId) continue
-    try {
-      await channel.waitEvent('Network.loadingFinished', 15_000)
-    } catch {
-      await sleep(1_000)
-    }
-    try {
-      const body = await channel.send('Network.getResponseBody', { requestId }, 15_000)
-      let text = String(body['body'] ?? '')
-      if (body['base64Encoded'] === true) {
-        text = Buffer.from(text, 'base64').toString('utf8')
-      }
-      const payload = JSON.parse(text) as Record<string, unknown>
-      const data = (payload['data'] ?? {}) as Record<string, unknown>
-      const bvid = data['bvid'] ?? data['bvidstr']
-      return {
-        bvid: typeof bvid === 'string' ? bvid : null,
-        code: typeof payload['code'] === 'number' ? payload['code'] : -1,
-        message: typeof payload['message'] === 'string' ? payload['message'] : null,
-      }
-    } catch {
-      return null
-    }
+/** 解析投稿提交的应答体。读不懂就是读不懂，返回 null，不猜。 */
+export function parseSubmitAnswer(text: string): SubmitAnswer | null {
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    return null
   }
-  return null
+  const data = (payload['data'] ?? {}) as Record<string, unknown>
+  const bvid = data['bvid'] ?? data['bvidstr']
+  return {
+    bvid: typeof bvid === 'string' ? bvid : null,
+    code: typeof payload['code'] === 'number' ? payload['code'] : -1,
+    message: typeof payload['message'] === 'string' ? payload['message'] : null,
+  }
 }
 
 function summarizeConfig(config: PublishConfig): Record<string, unknown> {

@@ -19,7 +19,6 @@ import { isAccountName } from '../config/account.js'
 import { OpsdeckError } from '../errors.js'
 import { requestJson } from '../util/http.js'
 
-import { CdpChannel } from './cdp-channel.js'
 import { assertSupportedPlatform, detectWsl, isNativeWindows, toWindowsPath, windowsLocalAppData } from './platform.js'
 
 const CHROME_CANDIDATES_WSL = [
@@ -37,6 +36,26 @@ const STABLE_FLAGS = [
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-session-crashed-bubble',
+]
+
+/**
+ * 反节流开关。
+ *
+ * 真机实测（2026-12-05，Windows Chrome 158，WSL2）：最小化后 rAF 从每秒 60 帧降到每秒 2 帧。
+ * 带与不带这四个开关，帧率相同、点击成功率相同、耗时分布相同。所以它们不是本项目的必需品。
+ *
+ * 仍然保留的理由有两条：
+ *
+ * 1. Playwright 自己启动浏览器时默认就带它们，说明官方视为通用保险。
+ * 2. 零成本。不发帧与发帧的差别一旦出现，这四个开关是唯一不用改代码的退路。
+ *
+ * 判据：不要因为「看起来不需要」删掉它们。删掉不会立刻失败，出事却要回到这里。
+ */
+const ANTI_THROTTLING_FLAGS = [
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-features=CalculateNativeWinOcclusion',
 ]
 
 /**
@@ -98,6 +117,7 @@ export function buildLaunchArgs(profile: string, port: number, url: string, wsl 
     `--remote-debugging-address=${address}`,
     `--user-data-dir=${profile}`,
     ...STABLE_FLAGS,
+    ...ANTI_THROTTLING_FLAGS,
     OFFSCREEN_POSITION,
     DEFAULT_WINDOW_SIZE,
     url,
@@ -162,15 +182,55 @@ export async function closeChrome(account: string): Promise<boolean> {
   const info = await requestJson<{ webSocketDebuggerUrl?: string }>(`${debugBase}/json/version`, { timeoutMs: 5_000 })
   const webSocketDebuggerUrl = info.webSocketDebuggerUrl
   if (!webSocketDebuggerUrl) return false
-  const channel = await CdpChannel.connect(webSocketDebuggerUrl, 5_000)
   try {
-    await channel.send('Browser.close', {}, 5_000)
+    await sendBrowserCommand(webSocketDebuggerUrl, 'Browser.close', 5_000)
   } catch {
     // 关闭动作会把连接一起带走，这里不看结果。
-  } finally {
-    channel.close()
   }
   return true
+}
+
+/**
+ * 在浏览器级 CDP 端点上发一条命令并读回结果。
+ *
+ * 只用于装配层：关浏览器、读进程表。这两件事不落在页面里，端口管不到，
+ * 也不属于通道。连接用完即关。
+ */
+async function sendBrowserCommand(
+  webSocketDebuggerUrl: string,
+  method: string,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  const socket = new WebSocket(webSocketDebuggerUrl)
+  try {
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new OpsdeckError('CDP_UNREACHABLE', `浏览器命令超时：${method}`))
+      }, timeoutMs)
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ id: 1, method, params: {} }))
+      })
+      socket.addEventListener('message', (event) => {
+        const text = typeof event.data === 'string' ? event.data : String(event.data)
+        const frame = JSON.parse(text) as Record<string, unknown>
+        if (typeof frame['id'] !== 'number') return
+        clearTimeout(timer)
+        const error = frame['error']
+        if (error !== undefined) {
+          reject(new OpsdeckError('CDP_UNREACHABLE', `浏览器命令失败：${method}（${JSON.stringify(error)}）`))
+          return
+        }
+        const result = frame['result']
+        resolve(typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {})
+      })
+      socket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new OpsdeckError('CDP_UNREACHABLE', `浏览器命令连接失败：${method}`))
+      })
+    })
+  } finally {
+    socket.close()
+  }
 }
 
 /** 端口上的实例是不是本账号的 profile。读不到返回 null，不猜。 */
@@ -188,9 +248,8 @@ async function readBrowserPid(debugBase: string): Promise<number | null> {
   const info = await requestJson<{ webSocketDebuggerUrl?: string }>(`${debugBase}/json/version`, { timeoutMs: 5_000 })
   const webSocketDebuggerUrl = info.webSocketDebuggerUrl
   if (!webSocketDebuggerUrl) return null
-  const channel = await CdpChannel.connect(webSocketDebuggerUrl, 5_000)
   try {
-    const result = await channel.send('SystemInfo.getProcessInfo', {}, 5_000)
+    const result = await sendBrowserCommand(webSocketDebuggerUrl, 'SystemInfo.getProcessInfo', 5_000)
     const processInfo = result['processInfo']
     if (!Array.isArray(processInfo)) return null
     for (const entry of processInfo as Array<Record<string, unknown>>) {
@@ -199,8 +258,8 @@ async function readBrowserPid(debugBase: string): Promise<number | null> {
       }
     }
     return null
-  } finally {
-    channel.close()
+  } catch {
+    return null
   }
 }
 

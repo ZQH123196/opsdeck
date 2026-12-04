@@ -8,7 +8,7 @@
 
 import type { ChromeHandle } from '../console/chrome.js'
 import { ensureChrome } from '../console/chrome.js'
-import { closeTab, minimizeWindow, openExistingPage, openTab, restoreWindow } from '../console/tabs.js'
+import { minimizeWindow, openExistingPage, openTab, restoreWindow } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
 import { isBilibiliOrigin, readJsonInPage, readPageOrigin, waitForBilibiliPage } from '../read/read-json.js'
@@ -72,8 +72,7 @@ export async function checkLogin(account: string): Promise<LoginReport> {
     const state = await readLoginState(tab.channel)
     return { loggedIn: state.loggedIn, uname: state.uname, mid: state.mid, handle }
   } finally {
-    tab.channel.close()
-    await closeTab(handle.debugBase, tab.targetId)
+    await tab.close()
   }
 }
 
@@ -103,7 +102,7 @@ export async function ensureLoggedIn(account: string, options: EnsureLoggedInOpt
     await minimizeWindow(tab)
     return { loggedIn: true, uname: state.uname, mid: state.mid, handle }
   } finally {
-    tab.channel.close()
+    await tab.close()
   }
 }
 

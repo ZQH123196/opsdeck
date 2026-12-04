@@ -6,7 +6,7 @@
  */
 
 import { ensureChrome } from '../console/chrome.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
@@ -55,7 +55,7 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, 'about:blank')
+  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('comment'))
   const record: CommentRecord = {
     kind: 'comment',
     startedAt,
@@ -139,10 +139,11 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
     }
-    tab.channel.close()
-    if (!keepPage) {
+    if (keepPage) {
+      tab.channel.close()
+    } else {
       try {
-        await closeTab(handle.debugBase, tab.targetId)
+        await tab.close()
       } catch {
         // 标签页关不掉不影响结果。
       }

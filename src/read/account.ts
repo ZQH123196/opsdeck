@@ -10,7 +10,7 @@ import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { NAV_ENDPOINT, SITE_HOME_URL } from '../page/site.js'
 
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { readJsonInPage } from './read-json.js'
 import { numberOr0 } from '../util/number.js'
 
@@ -51,7 +51,7 @@ export async function readAccount(account: string): Promise<AccountSummary> {
 }
 
 /** 在已有标签页上读账号信息。命令里要复用一个标签页时用这个。 */
-export async function readAccountOn(channel: CdpChannel, account = DEFAULT_ACCOUNT): Promise<AccountSummary> {
+export async function readAccountOn(channel: ConsoleChannel, account = DEFAULT_ACCOUNT): Promise<AccountSummary> {
   const nav = await readJsonInPage<NavPayload>(channel, NAV_ENDPOINT)
   const data = nav.data ?? {}
   if (data['isLogin'] !== true) {

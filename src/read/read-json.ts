@@ -6,7 +6,7 @@
  * 前提是当前页已经在 B 站域名下，否则没有可用的 cookie 上下文。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
 import { sleep } from '../util/poll.js'
 
@@ -27,7 +27,7 @@ export function isBilibiliOrigin(origin: unknown): boolean {
 }
 
 /** 读当前页面 origin。页面还没加载完时返回空串。 */
-export async function readPageOrigin(channel: CdpChannel): Promise<string> {
+export async function readPageOrigin(channel: ConsoleChannel): Promise<string> {
   const origin = await channel.evaluate('location.origin', false)
   return typeof origin === 'string' ? origin : ''
 }
@@ -36,7 +36,7 @@ export async function readPageOrigin(channel: CdpChannel): Promise<string> {
  * 等到标签页进入 B 站页面。
  * 新建标签页先到 about:blank，导航目标是稍后才加载的，不能只看一次。
  */
-export async function waitForBilibiliPage(channel: CdpChannel, timeoutMs = 15_000): Promise<void> {
+export async function waitForBilibiliPage(channel: ConsoleChannel, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   let origin = ''
   while (Date.now() < deadline) {
@@ -60,7 +60,7 @@ interface FetchOutcome {
  * 在页面里 fetch 一个接口，读回 JSON。
  * 调用方必须先让标签页停在 B 站页面上。
  */
-export async function readJsonInPage<T>(channel: CdpChannel, url: string): Promise<T> {
+export async function readJsonInPage<T>(channel: ConsoleChannel, url: string): Promise<T> {
   await waitForBilibiliPage(channel)
   const outcome = (await channel.evaluate(
     '(async () => {' +

@@ -9,7 +9,7 @@
  * 不猜。每次写入都回读权威状态，读不到或对不上立刻抛错。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { fieldWriteError, OpsdeckError, pageNotReadyError } from '../errors.js'
 import { sleep } from '../util/poll.js'
 
@@ -161,14 +161,14 @@ export interface SubmitResult {
 }
 
 export class UploadPage {
-  readonly channel: CdpChannel
+  readonly channel: ConsoleChannel
 
-  constructor(channel: CdpChannel) {
+  constructor(channel: ConsoleChannel) {
     this.channel = channel
   }
 
   /** 打开投稿页。页面上可能弹一个提示，关掉再继续。 */
-  static async open(channel: CdpChannel): Promise<UploadPage> {
+  static async open(channel: ConsoleChannel): Promise<UploadPage> {
     const page = new UploadPage(channel)
     await channel.navigate(UPLOAD_PAGE_URL)
     await sleep(2_500)

@@ -6,7 +6,7 @@
 
 import { ensureChrome } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
 import { isOpsdeckError, OpsdeckError } from '../errors.js'
 import { openEditPage } from '../page/edit-page.js'
@@ -58,7 +58,7 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, 'about:blank')
+  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('edit'))
   const record: EditRecord = {
     kind: 'edit',
     startedAt,
@@ -142,10 +142,11 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
     }
-    tab.channel.close()
-    if (!keepPage) {
+    if (keepPage) {
+      tab.channel.close()
+    } else {
       try {
-        await closeTab(handle.debugBase, tab.targetId)
+        await tab.close()
       } catch {
         // 标签页关不掉不影响结果。
       }

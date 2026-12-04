@@ -27,6 +27,8 @@ agent 调用命令面完成动作，人可以直接用命令或 TUI。
 | 能力 | 状态 |
 |---|---|
 | 专用 Chrome 会话 | 可用 |
+| 浏览器通道：Playwright over CDP，最小化窗口可用 | 可用；单测与 typecheck 绿，真机未验证 |
+| 内嵌 Playwright MCP（`OPSDECK_MCP=1`），`mcp` 子命令走 stdio | 可用；真机验证过工具调用与记录 |
 | 投稿（按配置，含封面与定时） | 可用 |
 | 编辑（简介、封面） | 可用 |
 | 评论（发、读、置顶、删除、回复） | 可用 |
@@ -60,6 +62,9 @@ pnpm dev video BV1xxxxxxxxx
 pnpm dev comments BV1xxxxxxxxx
 pnpm dev stats
 pnpm dev tui
+
+# 6. 给 agent 用：把内嵌 MCP 挂到 stdio（agent 侧当 MCP 服务端挂载）
+OPSDECK_MCP=1 pnpm dev mcp
 ```
 
 状态目录默认在 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖。每次写操作在 `runs/` 下落一份运行记录。
