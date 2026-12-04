@@ -214,6 +214,7 @@ export async function captureSubmit(channel: ConsoleChannel, page: UploadPage): 
   // 运行记录会进 ~/.opsdeck 并被贴进报告。签名与 csrf 一律脱敏后再落盘。
   capture.url = redactUrl(response.url)
   capture.method = 'POST'
+  capture.postData = redactBody(response.requestBody).slice(0, 6_000)
   const answer = parseSubmitAnswer(response.text)
   if (answer !== null) {
     capture.bvid = answer.bvid

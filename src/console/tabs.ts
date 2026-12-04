@@ -152,7 +152,12 @@ export async function openTab(
     const channel = await openTabChannel(debugBase, targetId)
     return await finishTab(debugBase, targetId, channel, options)
   } catch (error: unknown) {
-    await closeTab(debugBase, targetId).catch(() => undefined)
+    // 开页失败时顺手关掉半成品标签页。关不掉只补一句日志，不盖掉原来的错误。
+    await closeTab(debugBase, targetId).catch((closeError: unknown) => {
+      process.stderr.write(
+        `[opsdeck] 开页失败后关标签页也失败：${targetId}（${closeError instanceof Error ? closeError.message : String(closeError)}）\n`,
+      )
+    })
     throw error
   }
 }
@@ -211,7 +216,12 @@ async function contextOf(debugBase: string, targetId: string) {
     }
     return context
   } finally {
-    await browser.close().catch(() => undefined)
+    // 断开这条临时连接。上下文本身仍跟着浏览器活着，断不开不影响 MCP 使用。
+    await browser.close().catch((error: unknown) => {
+      process.stderr.write(
+        `[opsdeck] 断开临时浏览器连接失败：${error instanceof Error ? error.message : String(error)}\n`,
+      )
+    })
   }
 }
 

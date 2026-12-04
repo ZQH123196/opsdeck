@@ -94,7 +94,9 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
       let state: unknown
       try {
         state = await this.evaluate('document.readyState', false)
-      } catch {
+      } catch (error: unknown) {
+        // 只吞导航期执行上下文被销毁这一类：它不是失败，是还没就绪。
+        if (!isExecutionContextGone(error)) throw error
         state = undefined
       }
       if (state === 'complete') return true
@@ -243,27 +245,59 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
   }
 
   /** 等一条匹配的应答并把正文读回来。用 Playwright 的应答事件，不用 CDP 事件缓冲。 */
+  /**
+   * 等一条匹配的应答，并把它对应的请求体一起读回来。
+   *
+   * 运行记录要留提交报文：请求体只能从请求取，应答体只能从应答取。
+   * 两件事在同一个动作里发生，所以一起登记、一起等。
+   */
   private async waitForResponse(matcher: ResponseMatcher): Promise<ResponseCapture> {
     const connection = await this.connect()
-    const response = await connection.page.waitForResponse((candidate) =>
-      matcher(candidate.url(), candidate.request().method()),
-    )
+    const [response, request] = await Promise.all([
+      connection.page.waitForResponse((candidate) => matcher(candidate.url(), candidate.request().method())),
+      connection.page.waitForRequest((candidate) => matcher(candidate.url(), candidate.method())),
+    ])
     let text = ''
     try {
       text = await response.text()
-    } catch {
-      // 应答体读不到不算失败：调用方要的是状态与地址，正文空着也有信息。
-      text = ''
+    } catch (error: unknown) {
+      // 应答体读不到就是读不到。返回空串会让调用方把「没应答」与「应答读不懂」混起来。
+      throw new OpsdeckError(
+        'PAGE_NOT_READY',
+        `拿不到应答体：${response.url()}（${describeCause(error)}）`,
+      )
     }
-    return { url: response.url(), status: response.status(), text }
+    return {
+      url: response.url(),
+      status: response.status(),
+      requestBody: request.postData() ?? '',
+      text,
+    }
   }
 
+  /** 每次动作前确认页面仍是本次会话绑定的那一页。 */
+  private async assertPageIdentity(connection: Connection): Promise<void> {
+    const actual = await readTargetId(connection.context, connection.page)
+    if (actual !== this.options.targetId) {
+      throw new OpsdeckError(
+        'PAGE_NOT_READY',
+        `当前页面已不是本次会话的页面：期望标签 ${this.options.targetId}，实际 ${actual ?? '读不到'}。不恢复，直接报错。`,
+      )
+    }
+  }
+
+  /**
+   * 拿一条可用连接，并确认页面仍是本次会话绑定的那一页。
+   *
+   * 判据：每次动作前比对。MCP 把页面换掉时，命令必须立刻停。
+   */
   private async connect(): Promise<Connection> {
     if (this.closed) {
       throw new OpsdeckError('CDP_UNREACHABLE', '调试连接已关闭')
     }
     const existing = this.connection
     if (existing !== undefined && existing.browser.isConnected() && !existing.page.isClosed()) {
+      await this.assertPageIdentity(existing)
       return existing
     }
     const connecting = this.connecting
@@ -384,6 +418,20 @@ function isDisconnected(error: unknown): boolean {
     message.includes('Target closed') ||
     message.includes('has been closed') ||
     message.includes('Browser closed')
+  )
+}
+
+/**
+ * 失败是否只是「导航把执行上下文销毁了」。
+ *
+ * 这只发生在导航过程中，它不是失败，是还没就绪。
+ * 其它错误一律不吞：把「页面断了」当成「还没就绪」，会让上层无限等下去。
+ */
+function isExecutionContextGone(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return (
+    message.includes('Execution context was destroyed') ||
+    message.includes('Cannot find context with specified id')
   )
 }
 

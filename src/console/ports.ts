@@ -26,10 +26,17 @@ export interface ResponseWaiter {
   cancel(): void
 }
 
-/** 一个应答：状态、正文与地址。抓提交报文用它。 */
+/**
+ * 一次动作的请求与应答。
+ *
+ * 抓提交报文要用到两边：请求体里有站点收到的内容，应答体里有站点的判定。
+ */
 export interface ResponseCapture {
   readonly url: string
   readonly status: number
+  /** 对应的请求体。没有请求体时是空串。 */
+  readonly requestBody: string
+  /** 应答正文。读不到即抛错，不返回空串。 */
   readonly text: string
 }
 
