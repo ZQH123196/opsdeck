@@ -5,7 +5,7 @@
  * 先读作品详情拿 aid，评论接口要的是 aid 不是 BV 号。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
 
 import { readJsonInPage } from './read-json.js'
@@ -31,7 +31,7 @@ interface ReplyPayload {
   }
 }
 
-export async function readComments(channel: CdpChannel, bvid: string, limit = 20): Promise<CommentRow[]> {
+export async function readComments(channel: ConsoleChannel, bvid: string, limit = 20): Promise<CommentRow[]> {
   const video = await readVideo(channel, bvid)
   if (video.aid === 0) {
     throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 没有 aid，读不了评论。`)

@@ -2,7 +2,7 @@
  * 作品详情。在页面里 fetch 详情接口读 JSON，不需要签名。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
 import { numberOr0 } from '../util/number.js'
 
@@ -38,7 +38,7 @@ interface ViewPayload {
 }
 
 /** 读作品详情。接口返回非 0 时抛错。 */
-export async function readVideo(channel: CdpChannel, bvid: string): Promise<VideoDetail> {
+export async function readVideo(channel: ConsoleChannel, bvid: string): Promise<VideoDetail> {
   const payload = await readJsonInPage<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)
   if (payload.code !== 0) {
     throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 读不到：code=${payload.code} ${payload.message}`)
@@ -48,7 +48,7 @@ export async function readVideo(channel: CdpChannel, bvid: string): Promise<Vide
 
 /** 探一次作品能不能访问。轮询用，不抛错。 */
 export async function probeVideo(
-  channel: CdpChannel,
+  channel: ConsoleChannel,
   bvid: string,
 ): Promise<{ ok: boolean; code: number; detail: VideoDetail | null }> {
   const payload = await readJsonInPage<ViewPayload>(channel, `${VIEW_ENDPOINT}${bvid}`)

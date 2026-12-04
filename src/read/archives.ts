@@ -5,7 +5,7 @@
  * 站点不给签名接口的读路径，一律这么办。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { ensureChrome } from '../console/chrome.js'
 import { closeTab, openTab } from '../console/tabs.js'
 import { OpsdeckError } from '../errors.js'
@@ -52,7 +52,7 @@ export interface ReadArchivesOptions {
  * 读作品列表。
  * 接口按页返回，一页写死 6 条会漏掉第 7 条以后的作品，所以这里翻页取全量。
  */
-export async function readArchives(channel: CdpChannel, options: ReadArchivesOptions = {}): Promise<ArchiveRow[]> {
+export async function readArchives(channel: ConsoleChannel, options: ReadArchivesOptions = {}): Promise<ArchiveRow[]> {
   const { navigate = true, limit } = options
   if (navigate) {
     await channel.navigate(ARCHIVE_MANAGER_URL, 45_000)
@@ -99,7 +99,7 @@ function toArchiveRow(item: Record<string, unknown>): ArchiveRow {
 
 /** 等到指定作品出现在列表里。投稿后列表有延迟，不能靠标题比对。 */
 export async function awaitBvid(
-  channel: CdpChannel,
+  channel: ConsoleChannel,
   bvid: string,
   timeoutMs = 90_000,
 ): Promise<ArchiveRow | null> {

@@ -10,11 +10,26 @@
  * 3. 删除：必须先把鼠标移到操作条上，「更多」按钮才从零尺寸变成可点。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel, ResponseWaiter } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
 import { sleep } from '../util/poll.js'
 
 const VIDEO_URL = 'https://www.bilibili.com/video/'
+
+/**
+ * 解析 reply/add 的应答体。
+ *
+ * 读不懂就是读不懂：返回空对象，由调用方的 code 判据把它判成「站点没发成功」。
+ * 不抛错：抛错会让「应答体是空串」与「JSON 坏了」两种情况混成同一条报错。
+ */
+function parseReplyAnswer(text: string): Record<string, unknown> {
+  try {
+    const payload = JSON.parse(text) as unknown
+    return typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
 
 const PRELUDE = `
   const skip = new Set(['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE']);
@@ -168,10 +183,10 @@ export function firstLineOf(text: string): string {
 }
 
 export class CommentBox {
-  readonly channel: CdpChannel
+  readonly channel: ConsoleChannel
   bvid: string | null = null
 
-  constructor(channel: CdpChannel) {
+  constructor(channel: ConsoleChannel) {
     this.channel = channel
   }
 
@@ -262,19 +277,11 @@ export class CommentBox {
   }
 
   async clickPoint(point: CommentPoint): Promise<void> {
-    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-      await this.channel.send('Input.dispatchMouseEvent', {
-        type,
-        x: point.x,
-        y: point.y,
-        button: 'left',
-        clickCount: 1,
-      })
-    }
+    await this.channel.clickPoint(point)
   }
 
   async hover(point: CommentPoint): Promise<void> {
-    await this.channel.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+    await this.channel.hoverPoint(point)
     await sleep(900)
   }
 
@@ -286,7 +293,6 @@ export class CommentBox {
     if (text.trim() === '') {
       throw new OpsdeckError('COMMENT_POST_FAILED', '评论内容不能为空。')
     }
-    await this.channel.send('Network.enable')
     const focus = await this.hit('focus')
     if (focus['error'] !== undefined) {
       throw new OpsdeckError('PAGE_NOT_READY', `找不到评论输入框：${String(focus['error'])}`)
@@ -316,9 +322,11 @@ export class CommentBox {
         await sleep(1_000)
         continue
       }
+      // 判据：应答等待必须在点击之前登记。点完再等会漏掉已经发生的应答。
+      const waiter = this.registerReplyAnswer(12_000)
       await this.clickPoint(point)
       try {
-        answer = await this.waitReplyAnswer(12_000)
+        answer = await waiter.answer.then((capture) => parseReplyAnswer(capture.text))
         break
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error)
@@ -379,52 +387,16 @@ export class CommentBox {
     }
   }
 
-  /** 抓 reply/add 的应答体。请求是页面自己发的，我们只读结果。 */
-  async waitReplyAnswer(timeoutMs = 40_000): Promise<Record<string, unknown>> {
-    const deadline = Date.now() + timeoutMs
-    const requestIds: string[] = []
-    while (Date.now() < deadline && requestIds.length === 0) {
-      let frame
-      try {
-        frame = await this.channel.waitEvent('Network.requestWillBeSent', 8_000)
-      } catch {
-        break
-      }
-      const params = (frame.params ?? {}) as Record<string, unknown>
-      const request = (params['request'] ?? {}) as Record<string, unknown>
-      if (String(request['url'] ?? '').includes('reply/add')) {
-        requestIds.push(String(params['requestId']))
-      }
-    }
-    if (requestIds.length === 0) {
-      throw new OpsdeckError('COMMENT_POST_FAILED', '点了「发布」但页面没有发评论请求。')
-    }
-    while (Date.now() < deadline) {
-      let frame
-      try {
-        frame = await this.channel.waitEvent('Network.loadingFinished', 10_000)
-      } catch {
-        break
-      }
-      const params = (frame.params ?? {}) as Record<string, unknown>
-      if (requestIds.includes(String(params['requestId']))) break
-    }
-    for (const requestId of requestIds) {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          const body = await this.channel.send('Network.getResponseBody', { requestId }, 10_000)
-          const text = String(body['body'] ?? '')
-          if (text === '') {
-            await sleep(600)
-            continue
-          }
-          return JSON.parse(text) as Record<string, unknown>
-        } catch {
-          await sleep(600)
-        }
-      }
-    }
-    throw new OpsdeckError('COMMENT_POST_FAILED', '拿不到评论接口的应答体。')
+  /**
+   * 登记一个 reply/add 的应答等待。请求是页面自己发的，我们只读结果。
+   *
+   * 判据：调用方必须在触发动作之前登记，动作之后再登记会漏掉应答。
+   */
+  registerReplyAnswer(timeoutMs: number): ResponseWaiter {
+    return this.channel.captureResponse(
+      (url) => url.includes('reply/add'),
+      timeoutMs,
+    )
   }
 
   /** 在指定评论的卡片里点一个动作。动作名如「设为置顶」。 */
@@ -608,7 +580,6 @@ export class CommentBox {
     await this.clickPoint(entry)
     await sleep(1_500)
 
-    await this.channel.send('Network.enable')
     const editor = await this.replyEditorPoint(contains)
     if (editor === null) {
       throw new OpsdeckError('REPLY_POST_FAILED', '点开「回复」之后没有出现回复输入框。')
@@ -626,8 +597,10 @@ export class CommentBox {
     if (submit === null) {
       throw new OpsdeckError('REPLY_POST_FAILED', '回复区域里找不到「发布」按钮。')
     }
+    // 判据：应答等待必须在点击之前登记。
+    const waiter = this.registerReplyAnswer(20_000)
     await this.clickPoint(submit)
-    const answer = await this.waitReplyAnswer(20_000)
+    const answer = parseReplyAnswer((await waiter.answer).text)
     const code = answer['code']
     if (code !== 0) {
       throw new OpsdeckError(

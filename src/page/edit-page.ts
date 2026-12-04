@@ -5,7 +5,7 @@
  * 编辑页先渲染空表单壳，再异步灌数据。就绪判据是标题输入框已有值。
  */
 
-import type { CdpChannel } from '../console/cdp-channel.js'
+import type { ConsoleChannel } from '../console/ports.js'
 import { fieldWriteError } from '../errors.js'
 import { sleep } from '../util/poll.js'
 
@@ -20,7 +20,7 @@ const JS_EDIT_READY = `(() => {
 
 /** 打开指定作品的编辑页，返回可用的页面模型。 */
 export async function openEditPage(
-  channel: CdpChannel,
+  channel: ConsoleChannel,
   bvid: string,
   aid: number,
   timeoutMs = 40_000,
