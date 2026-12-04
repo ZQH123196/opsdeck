@@ -8,6 +8,8 @@
  * 那是浏览器协议的形状。抓报文这类需求要用「等某个应答」，不用「等某条事件」。
  */
 
+import type { BrowserContext } from 'playwright'
+
 export interface PagePoint {
   x: number
   y: number
@@ -44,6 +46,13 @@ export interface ResponseCapture {
 export type ResponseMatcher = (url: string, method: string) => boolean
 
 export interface ConsoleChannel {
+  /**
+   * 交出已接好的浏览器上下文。
+   *
+   * 只有内嵌 MCP 用它：MCP 与命令面必须是同一条连接上的同一个上下文。
+   * 页面层、流程层、读采集层不调它。
+   */
+  context(): Promise<BrowserContext>
   /** 在页面里求值。`awaitPromise` 为假时不等 Promise 落地。 */
   evaluate(expression: string, awaitPromise?: boolean): Promise<unknown>
   /** 等到文档就绪。超时返回 false。 */

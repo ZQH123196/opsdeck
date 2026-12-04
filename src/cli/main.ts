@@ -21,6 +21,7 @@ import { registerEditCommands } from './commands/edit.js'
 import { registerCommentCommands } from './commands/comment.js'
 import { registerReplyCommands } from './commands/reply.js'
 import { registerReadCommands } from './commands/read.js'
+import { registerMcpCommand } from './commands/mcp.js'
 import { registerTuiCommand } from './commands/tui.js'
 import { DEFAULT_ACCOUNT } from './options.js'
 import { printLine } from './output.js'
@@ -44,6 +45,7 @@ registerEditCommands(program)
 registerCommentCommands(program)
 registerReplyCommands(program)
 registerReadCommands(program)
+registerMcpCommand(program)
 registerTuiCommand(program)
 
 // 命令类操作在执行前记录完整命令，成功与失败都记。

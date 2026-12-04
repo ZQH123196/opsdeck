@@ -236,6 +236,17 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
     }
   }
 
+  /**
+   * 交出已接好的浏览器上下文。内嵌 MCP 用它。
+   *
+   * 判据：MCP 必须与命令面是同一条连接上的同一个上下文。
+   * 另开一条连接去取上下文，关它的时候会把上下文一起清掉。
+   */
+  async context(): Promise<BrowserContext> {
+    const connection = await this.connect()
+    return connection.context
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true

@@ -18,7 +18,6 @@ import { beijingNowText } from '../util/time.js'
 import { sleep } from '../util/poll.js'
 import { requestJson } from '../util/http.js'
 
-import { chromium } from 'playwright'
 import { createEmbeddedMcp, type EmbeddedMcp } from './mcp-embed.js'
 import { createPlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
@@ -178,7 +177,8 @@ async function finishTab(
     options.mcpLogDir === undefined
       ? undefined
       : await createEmbeddedMcp({
-          contextProvider: async () => await contextOf(debugBase, targetId),
+          // 用这条通道自己的上下文：同一条连接、同一个页面。
+          contextProvider: async () => await channel.context(),
           callLogPath: join(options.mcpLogDir, 'calls.jsonl'),
           outputDir: options.mcpLogDir,
         })
@@ -192,36 +192,6 @@ async function finishTab(
       await mcp?.close()
       await closeTab(debugBase, targetId)
     },
-  }
-}
-
-/**
- * 连一个浏览器级 CDP 连接。
- *
- * 内嵌 MCP 需要上下文对象，而上下文只能从连接里取。这里的连接用完即关：
- * MCP 拿到的上下文仍然跟着浏览器活着，不依赖这条连接。
- */
-async function connectBrowser(browserUrl: string) {
-  return await chromium.connectOverCDP(browserUrl)
-}
-
-/** 取某个标签页所在的浏览器上下文。MCP 要用它。 */
-async function contextOf(debugBase: string, targetId: string) {
-  const browserUrl = await browserWebSocketUrl(debugBase)
-  const browser = await connectBrowser(browserUrl)
-  try {
-    const [context] = browser.contexts()
-    if (context === undefined) {
-      throw new OpsdeckError('CDP_UNREACHABLE', '连接的浏览器没有任何上下文')
-    }
-    return context
-  } finally {
-    // 断开这条临时连接。上下文本身仍跟着浏览器活着，断不开不影响 MCP 使用。
-    await browser.close().catch((error: unknown) => {
-      process.stderr.write(
-        `[opsdeck] 断开临时浏览器连接失败：${error instanceof Error ? error.message : String(error)}\n`,
-      )
-    })
   }
 }
 
