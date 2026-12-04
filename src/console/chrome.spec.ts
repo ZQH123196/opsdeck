@@ -59,4 +59,18 @@ describe('buildLaunchArgs', () => {
     expect(() => buildLaunchArgs('C:\\p', 0, 'about:blank', true)).toThrow()
     expect(() => buildLaunchArgs('C:\\p', 70000, 'about:blank', true)).toThrow()
   })
+
+  it('带四个反节流开关：窗口最小化时页面仍要出帧', () => {
+    const args = buildLaunchArgs('C:\\profiles\\main', 9357, 'https://example.com/', true)
+    expect(args).toContain('--disable-background-timer-throttling')
+    expect(args).toContain('--disable-backgrounding-occluded-windows')
+    expect(args).toContain('--disable-renderer-backgrounding')
+    expect(args).toContain('--disable-features=CalculateNativeWinOcclusion')
+  })
+
+  it('窗口创建在屏幕外：不占用户桌面', () => {
+    const args = buildLaunchArgs('C:\\profiles\\main', 9357, 'https://example.com/', true)
+    expect(args).toContain('--window-position=-32000,-32000')
+    expect(args).toContain('--window-size=1280,900')
+  })
 })
