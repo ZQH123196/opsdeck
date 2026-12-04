@@ -63,6 +63,13 @@ const response = await waiter.answer
 3. 能力组原样全开：`config,core,devtools,network,pdf,storage,testing,vision`。
 4. 标签页收尾走 `tab.close()`：关通道、关 MCP、关标签页一处做完。
 
+## 实测结论
+
+最小化窗口里的实测数据见《最小化窗口里的实测结论》。
+
+一句话：帧被节流到每秒 2 帧，没停；点击照常成功，耗时约 1.8 秒；
+四个反节流开关没有可测量的作用，保留作零成本保险。
+
 ## 抓取日期
 
 2026-12-05。

@@ -25,7 +25,7 @@ opsdeck 的会话层原先是具体的 CDP 通道类，被 12 个文件直接依
 2. 实现换成 Playwright，经 `connectOverCDP` 接既有专用 Chrome，不用 `launch`。
 3. 抓报文改成「动作前登记应答等待，动作后取应答」。这是 Playwright 支持的唯一形状。
    端口把它包成 `captureResponse`，返回一个带 `cancel()` 的等待对象。
-4. 启动参数补反节流开关：
+4. 启动参数带四个反节流开关：
    `--disable-background-timer-throttling`、
    `--disable-backgrounding-occluded-windows`、
    `--disable-renderer-backgrounding`、
@@ -38,6 +38,9 @@ opsdeck 的会话层原先是具体的 CDP 通道类，被 12 个文件直接依
 
 - 第 3 条是行为可见的变化：动作与登记的顺序反了。以后任何「抓某个请求的应答」的写法，
   都必须先登记再动作。顺序写反会漏掉应答，表现为超时。
+- 第 4 条的四个开关实测没有可测量的作用。实测见《最小化窗口里的实测结论》：
+  最小化后 rAF 从每秒 60 帧降到每秒 2 帧，没有停；`locator.click()` 照常成功，单次约 1.8 秒。
+  开关保留是因为零成本，且 Playwright 自己默认就带它们。
 - 单测退到页面判据、端口契约与解析函数上。真正验证通道行为的是真机测试。
 - 约 54 处固定等待这次不动。换实现不改变它们的必要性。
 - `chrome.ts` 里仍有一处手写 CDP（关浏览器、读进程表）。它是装配层动作，不属于通道。
