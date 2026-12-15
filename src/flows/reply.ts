@@ -4,7 +4,7 @@
  * 回复挂在被回复的评论下面，不新增顶层条目，所以核对要看同一条评论的正文。
  */
 
-import { ensureChrome } from '../console/chrome.js'
+import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { requireLogin } from './login.js'
@@ -13,6 +13,7 @@ import { isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import { SITE_HOME_URL } from '../page/site.js'
+import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
 import { beijingNowIso } from '../util/time.js'
@@ -25,6 +26,22 @@ export interface ReplyRecord extends RunRecord {
   after: string[]
   appeared: boolean
   runDir: string | null
+}
+
+/** 回复写操作的控制文件输入：目标作品、被回复评论片段与回复正文。 */
+export function replyControlInput(
+  input: { bvid: string; account: string; match: string; text: string },
+  chromeVersion: string | null,
+): ControlInput {
+  return {
+    params: {
+      bvid: input.bvid,
+      account: input.account,
+      match: input.match,
+      text: input.text,
+    },
+    chromeVersion,
+  }
 }
 
 export interface ReplyOptions {
@@ -45,6 +62,7 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
+  const chromeVersion = await readChromeVersion(handle.debugBase)
   const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('reply'))
   const record: ReplyRecord = {
     kind: 'reply',
@@ -89,7 +107,9 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
     record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
     // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
     try {
-      record.runDir = writeRunRecord(record)
+      record.runDir = writeRunRecord(record, {
+        control: replyControlInput({ bvid, account, match, text }, chromeVersion),
+      })
     } catch (error) {
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)

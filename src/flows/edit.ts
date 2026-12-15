@@ -4,7 +4,7 @@
  * 编辑页与投稿页是同一套表单，字段写入复用 page 层。
  */
 
-import { ensureChrome } from '../console/chrome.js'
+import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
@@ -15,6 +15,7 @@ import { requireLogin } from './login.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { readArchives } from '../read/archives.js'
+import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
 import { sleep } from '../util/poll.js'
@@ -58,6 +59,7 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
+  const chromeVersion = await readChromeVersion(handle.debugBase)
   const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('edit'))
   const record: EditRecord = {
     kind: 'edit',
@@ -137,7 +139,9 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
     record.seconds = secondsSince(startedAtMilliseconds)
     // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
     try {
-      record.runDir = writeRunRecord(record)
+      record.runDir = writeRunRecord(record, {
+        control: editControlInput({ bvid, account, ...(description === undefined ? {} : { description }), ...(cover === undefined ? {} : { cover }) }, chromeVersion),
+      })
     } catch (error) {
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
@@ -153,6 +157,24 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
     }
   }
   return record
+}
+
+/** 编辑写操作的控制文件输入：改动参数与封面源文件（若有）。 */
+export function editControlInput(
+  input: { bvid: string; account: string; description?: string; cover?: string },
+  chromeVersion: string | null,
+): ControlInput {
+  const sources: NonNullable<ControlInput['sources']> = input.cover === undefined ? [] : [{ role: 'cover', path: input.cover }]
+  return {
+    params: {
+      bvid: input.bvid,
+      account: input.account,
+      description: input.description ?? null,
+      cover: input.cover ?? null,
+    },
+    sources,
+    chromeVersion,
+  }
 }
 
 function secondsSince(startedAtMilliseconds: number): number {

@@ -5,7 +5,7 @@
  */
 
 import type { ConsoleChannel } from '../console/ports.js'
-import { ensureChrome } from '../console/chrome.js'
+import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
@@ -16,6 +16,7 @@ import { requireLogin } from './login.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { awaitBvid } from '../read/archives.js'
+import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
 import { sleep } from '../util/poll.js'
@@ -69,6 +70,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
   await requireLogin(config.account)
 
   const handle = await ensureChrome(config.account, SITE_HOME_URL)
+  const chromeVersion = await readChromeVersion(handle.debugBase)
   const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('publish'))
   const record: PublishRecord = {
     kind: 'publish',
@@ -170,7 +172,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
     record.seconds = secondsSince(startedAtMilliseconds)
     // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
     try {
-      record.runDir = writeRunRecord(record)
+      record.runDir = writeRunRecord(record, { control: publishControlInput(config, chromeVersion) })
     } catch (error) {
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)
@@ -251,6 +253,22 @@ export function parseSubmitAnswer(text: string): SubmitAnswer | null {
     bvid: typeof bvid === 'string' ? bvid : null,
     code: typeof payload['code'] === 'number' ? payload['code'] : -1,
     message: typeof payload['message'] === 'string' ? payload['message'] : null,
+  }
+}
+
+/** 投稿写操作的控制文件输入：配置摘要与源文件（配置、视频、封面）。 */
+export function publishControlInput(config: PublishConfig, chromeVersion: string | null): ControlInput {
+  const sources: NonNullable<ControlInput['sources']> = [
+    { role: 'publish-config', path: config.source },
+    ...config.videos.map((path) => ({ role: 'video' as const, path })),
+  ]
+  if (config.cover !== null) {
+    sources.push({ role: 'cover', path: config.cover })
+  }
+  return {
+    params: summarizeConfig(config),
+    sources,
+    chromeVersion,
   }
 }
 

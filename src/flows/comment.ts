@@ -5,7 +5,7 @@
  * 不重新加载就看不到真实结果。
  */
 
-import { ensureChrome } from '../console/chrome.js'
+import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { requireLogin } from './login.js'
@@ -14,6 +14,7 @@ import { isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import { SITE_HOME_URL } from '../page/site.js'
+import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
 import { writeRunRecord } from '../state/run-record.js'
 import { beijingNowIso } from '../util/time.js'
@@ -29,6 +30,33 @@ export interface CommentRecord extends RunRecord {
   after: string[]
   afterCount: number | null
   runDir: string | null
+}
+
+/** 评论写操作的控制文件输入：目标作品与操作参数（无源产物文件）。 */
+export function commentControlInput(
+  input: {
+    bvid: string
+    account: string
+    text?: string
+    readOnly?: boolean
+    pin?: boolean
+    pinMatch?: string
+    deleteMatch?: string
+  },
+  chromeVersion: string | null,
+): ControlInput {
+  return {
+    params: {
+      bvid: input.bvid,
+      account: input.account,
+      text: input.text ?? null,
+      readOnly: input.readOnly ?? false,
+      pin: input.pin ?? false,
+      pinMatch: input.pinMatch ?? null,
+      deleteMatch: input.deleteMatch ?? null,
+    },
+    chromeVersion,
+  }
 }
 
 export interface CommentOptions {
@@ -55,6 +83,7 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
   const startedAt = beijingNowIso(startedAtMilliseconds)
   await requireLogin(account)
   const handle = await ensureChrome(account, SITE_HOME_URL)
+  const chromeVersion = await readChromeVersion(handle.debugBase)
   const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('comment'))
   const record: CommentRecord = {
     kind: 'comment',
@@ -134,7 +163,20 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
     record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
     // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
     try {
-      record.runDir = writeRunRecord(record)
+      record.runDir = writeRunRecord(record, {
+        control: commentControlInput(
+          {
+            bvid,
+            account,
+            ...(text === undefined ? {} : { text }),
+            readOnly,
+            pin,
+            ...(pinMatch === undefined ? {} : { pinMatch }),
+            ...(deleteMatch === undefined ? {} : { deleteMatch }),
+          },
+          chromeVersion,
+        ),
+      })
     } catch (error) {
       record.runDir = null
       record.runDirError = error instanceof Error ? error.message : String(error)

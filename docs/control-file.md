@@ -1,0 +1,205 @@
+# 写操作控制文件
+
+## 1. 一句话
+
+每次写操作在本次运行目录里落一份 `control.json`：记录什么时间、由哪个版本的 opsdeck（完整 commit）、在什么环境、用什么参数、对哪些源产物做了这次操作。
+它只留在本机，不上传站点，不改变站点上的任何公开文字。
+
+## 2. 落点与运行记录的衔接
+
+运行目录在状态目录下（默认 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖）：
+
+```
+~/.opsdeck/runs/<kind>/<stamp>/
+  record.json   # 既有运行记录：取值、各步耗时、站点响应、结果
+  control.json  # 本次控制文件：溯源信息
+```
+
+- `kind`：`publish`、`edit`、`comment`、`reply`，与命令面四个写操作流程一一对应。
+- `stamp`：北京时间 `YYYYMMDD-HHmmss` 加毫秒尾数，同一秒两次运行不互相覆盖。
+- `control.json` 与 `record.json` 同目录生成。`record.json` 新增两个字段：
+  - `controlFile`：本次 `control.json` 的绝对路径。
+  - `controlError`：控制文件生成失败时的原因；成功为 `null`。控制文件失败不阻断写操作，也不覆盖业务错误，`record.json` 照常落盘。
+- 命令的 `--json` 输出沿用运行记录对象，因此也会带 `controlFile`。
+
+覆盖范围：
+
+- 命令面四个写操作流程（`upload`、`edit`、`comment`、`reply`）都会落控制文件。
+- `comment --read` 复用 comment 流程，也落一份，`params.readOnly = true`。
+- 内嵌 MCP 灵活路径（`OPSDECK_MCP=1`）只有 MCP 调用日志，不落控制文件。见第 6 节。
+
+## 3. 格式（schemaVersion 1）
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "publish",
+  "generatedAt": "2026-12-16T12:00:43+08:00",
+  "operation": {
+    "startedAt": "2026-12-16T12:00:00+08:00",
+    "finishedAt": "2026-12-16T12:00:42+08:00",
+    "seconds": 42,
+    "ok": true,
+    "error": null,
+    "errorCode": null
+  },
+  "producer": {
+    "name": "opsdeck",
+    "version": "0.1.0-dev.0",
+    "commit": "ee198d2e2d750012f6bf54d42a34945c52cc2a38",
+    "commitTime": "2026-12-05T03:08:59+08:00",
+    "builtAt": "2026-12-16T07:37:07+08:00",
+    "dirty": false,
+    "source": "build"
+  },
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "osRelease": "6.6.87.2-microsoft-standard-WSL2",
+    "wsl": true,
+    "wslDistro": "Ubuntu",
+    "node": "v22.17.0",
+    "chrome": "Chrome/158.0.0.0"
+  },
+  "params": {
+    "source": "/abs/path/example.toml",
+    "account": "main",
+    "videos": ["/abs/path/video.mp4"],
+    "cover": "/abs/path/cover.png",
+    "title": "标题",
+    "partition": "知识",
+    "declaration": "含AI生成内容",
+    "tags": ["有声书"],
+    "description": "简介",
+    "visibility": "self",
+    "publishMode": "now",
+    "scheduleAt": null
+  },
+  "sources": [
+    {
+      "role": "publish-config",
+      "path": "/abs/path/example.toml",
+      "fileName": "example.toml",
+      "exists": true,
+      "sizeBytes": 812,
+      "modifiedAt": "2026-12-16T11:00:00+08:00",
+      "sha256": "…64 位十六进制…",
+      "upstreamControl": null
+    },
+    {
+      "role": "video",
+      "path": "/abs/path/final_ch1.mp4",
+      "fileName": "final_ch1.mp4",
+      "exists": true,
+      "sizeBytes": 1048576,
+      "modifiedAt": "2026-12-15T10:00:02+08:00",
+      "sha256": "…64 位十六进制…",
+      "upstreamControl": {
+        "path": "/abs/path/final_ch1.mp4.control.json",
+        "fileName": "final_ch1.mp4.control.json",
+        "sha256": "…64 位十六进制…",
+        "provenance": {
+          "producer": "trans_app",
+          "commit": "…40 位十六进制…",
+          "commitTime": "2026-12-15T09:00:00+08:00",
+          "producedAt": "2026-12-15T10:00:00+08:00",
+          "environment": { "node": "v22.17.0" },
+          "params": { "model": "doubao" }
+        }
+      }
+    }
+  ],
+  "run": {
+    "recordFile": "record.json",
+    "controlFile": "control.json"
+  }
+}
+```
+
+### 3.1 `producer`：opsdeck 版本与 commit
+
+| 字段 | 含义 |
+|---|---|
+| `version` | `package.json` 的版本 |
+| `commit` | 完整 40 位 commit SHA；未固化时为 `null` |
+| `commitTime` | 该 commit 的提交时间；未固化时为 `null` |
+| `builtAt` | 构建固化时间；未固化时为 `null` |
+| `dirty` | 构建时工作区是否有未提交改动；未知为 `null` |
+| `source` | `build`：读到了构建期固化的 `dist/build-info.json`；`unstamped`：从源码直接运行 |
+
+口径与 trans_app 一致：**运行期不读 `.git`**。
+
+- `pnpm build` 在 tsc 之后运行 `scripts/write-build-info.mjs`，把 `version`、完整 `commit`、`commitTime`、`builtAt`、`dirty` 写入 `dist/build-info.json`。`dist/build-info.js` 运行时只读这份文件。
+- 从源码直接运行（`pnpm dev`、vitest）时没有 `dist/build-info.json`，记 `source: "unstamped"` 且四个字段为 `null`，不猜、不编造。
+- `dirty: true` 表示构建时工作区有未提交改动；`commit` 仍然只是 HEAD 的完整 SHA。
+
+### 3.2 `environment`：运行环境
+
+| 字段 | 含义 |
+|---|---|
+| `platform` / `arch` | `process.platform` / `process.arch` |
+| `osRelease` | 内核 release |
+| `wsl` / `wslDistro` | 是否 WSL 与发行版名（取自环境变量或内核 release），非 WSL 为 `false` / `null` |
+| `node` | Node 版本（`process.version`） |
+| `chrome` | 浏览器版本，取自本账号专用 Chrome 的 CDP `/json/version` 的 `Browser` 字段；读不到为 `null` |
+
+### 3.3 `params`：本次参数/配置摘要
+
+按写操作类型记录命令面的输入摘要：
+
+| kind | 字段 |
+|---|---|
+| `publish` | 投稿配置摘要：`source`、`account`、`videos`、`cover`、`title`、`partition`、`declaration`、`tags`、`description`、`visibility`、`publishMode`、`scheduleAt` |
+| `edit` | `bvid`、`account`、`description`、`cover` |
+| `comment` | `bvid`、`account`、`text`、`readOnly`、`pin`、`pinMatch`、`deleteMatch` |
+| `reply` | `bvid`、`account`、`match`、`text` |
+
+脱敏口径：
+
+- 键名命中 `cookie`、`token`、`csrf`、`secret`、`password`、`passwd`、`credential`、`authorization`、`api-key`/`api_key`、`session`（不区分大小写）的值一律写成 `"***"`。
+- 字符串里的签名查询参数 `csrf` / `w_rid` / `wts` / `b_wet` / `t` 的值替换成 `***`。
+- 控制文件不写 cookie、凭据、请求头与站点会话信息。
+
+### 3.4 `sources`：源产物与上游溯源
+
+每个源文件一条：
+
+| role | 来源 |
+|---|---|
+| `publish-config` | 投稿配置 TOML 本身 |
+| `video` | 上传的视频文件 |
+| `cover` | 投稿封面或编辑替换的封面 |
+
+字段：`path`（绝对路径）、`fileName`、`exists`、`sizeBytes`、`modifiedAt`（北京时间）、`sha256`（流式算，不整段读入内存）、`error`（存在性问题时说明原因）、`upstreamControl`（上游控制文件引用，没有为 `null`）。
+
+**上游控制文件引用**：用于把 opsdeck 的这次操作与 trans_app 产出该源产物的那次构建关联起来。查找顺序（只读）：
+
+1. 源文件同目录：`<源文件名>.control.json`、`<去扩展名>.control.json`、`control.json`、`control.jsonc`、`manifest.json`。
+2. 源文件所在目录向上最多三层的 `manifest.json`（例如 trans_app 成片/封面所在书目录的 `manifest.json`）。
+
+只认能解析且带明确溯源字段的 JSON/JSONC：优先 `provenance`（或 `trace`）对象；否则看顶层是否含 `commit` / `commitSha` / `producedAt` / `generatedAt` 之一，并摘取 `producer`、`tool`、`source`、`commit`、`commitSha`、`commitTime`、`commitDate`、`builtAt`、`producedAt`、`generatedAt`、`createdAt`、`date`、`environment`、`params`、`parameters`、`arguments`。命中的文件记 `path`、`fileName`、`sha256` 与摘出的 `provenance`（同样脱敏）；普通 JSON 或没有溯源字段的控制文件不会当成上游溯源引用，返回 `null`。
+
+trans_app 预计在控制文件里放统一溯源块 `provenance`，字段预期为 `producer: "trans_app"`、`commitSha`（完整 40 位）、`commitDate`、`generatedAt`、`environment`、`parameters`。opsdeck 原样摘录这些字段，不重命名字段；若对方最终字段名调整，只需同步 `PROVENANCE_KEYS` 与 `hasProvenanceSignal`。
+
+## 4. 不做什么
+
+- 控制文件只写本机状态目录，不进入站点上传内容，也不改变 `docs/content-policy.md` 的公开文字策略。
+- 不记录 cookie、凭据、请求头或会话信息。
+- 运行期不读 `.git`，不把未固化构建伪装成某个 commit。
+- 不阻塞业务：控制文件生成失败只写 `record.json` 的 `controlError`。
+
+## 5. 已知限制
+
+- MCP 灵活路径（`OPSDECK_MCP=1`）的写入不经过流程层，不落 `control.json`，只落 MCP 调用日志（`docs/adr/0002-embed-playwright-mcp.md`）。
+- 源文件在操作结束后才计算校验摘要；操作期间源文件被改写时，摘要反映的是操作结束时的内容。
+- `chrome` 版本通过调试端口读取；端口不可达时为 `null`，不阻断记录。
+- 未固化构建（`pnpm dev`）的 `producer.commit` 为 `null`；要带 commit 溯源请使用 `pnpm build` 后的 `dist/cli/main.js`。
+
+## 6. 验证
+
+单测覆盖：
+
+- `src/state/control-file.spec.ts`：字段完整性、未固化构建如实留空、参数脱敏、源文件摘要与缺失处理、上游控制文件查找与 JSONC 解析。
+- `src/state/run-record.spec.ts`：同目录落 `record.json` + `control.json`、`record.controlFile` 回指、控制文件失败不阻断运行记录。
+- `src/build-info.spec.ts`：固化信息读取、缺文件标 `unstamped`、非法/短 SHA 不冒充完整 SHA。
+- `src/flows/control-input.spec.ts`：四个写操作的控制文件输入摘要与源产物列表。

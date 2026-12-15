@@ -175,6 +175,17 @@ export async function ensureChrome(account: string, startUrl: string): Promise<C
   return { account, port, debugBase, profileDir: expected, launched: true }
 }
 
+/** 读当前浏览器版本（CDP `/json/version` 的 `Browser` 字段）。读不到返回 null，不猜。 */
+export async function readChromeVersion(debugBase: string): Promise<string | null> {
+  try {
+    const info = await requestJson<{ Browser?: unknown }>(`${debugBase}/json/version`, { timeoutMs: 3_000 })
+    const browser = info.Browser
+    return typeof browser === 'string' && browser.trim() !== '' ? browser.trim() : null
+  } catch {
+    return null
+  }
+}
+
 export async function closeChrome(account: string): Promise<boolean> {
   const port = accountPort(account)
   const debugBase = `http://127.0.0.1:${port}`

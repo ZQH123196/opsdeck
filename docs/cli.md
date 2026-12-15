@@ -8,6 +8,8 @@
 
 只有 `upload` 支持预演：`--dry-run` 只校验配置，不动浏览器。其他写操作要么带全参数，要么不跑。
 
+每个写操作在运行目录 `~/.opsdeck/runs/<kind>/<stamp>/` 落 `record.json` 与本地控制文件 `control.json`，记录带 `controlFile` 指向后者；格式与脱敏口径见 [control-file.md](control-file.md)。
+
 全局选项：
 
 | 选项 | 默认 | 含义 |

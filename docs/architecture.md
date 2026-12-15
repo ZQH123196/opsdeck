@@ -19,7 +19,7 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 1. 页面层不读投稿配置，流程层不碰选择器。
 2. 每个字段写完立刻回读。回读不一致就算失败，不继续下一步。
 3. 只读采集也走浏览器页面。不引入第三方站点库，不自实现签名。
-4. 写操作产出运行记录。没有运行记录的写操作视为没做完。
+4. 写操作产出运行记录与本地控制文件。没有运行记录的写操作视为没做完；控制文件不上传站点，见 `docs/control-file.md`。
 5. 读接口不导航标签页。接口 JSON 一律在页面内 fetch 取，标签页只停真实页面。
 6. 专用 Chrome 的窗口全程不可见。启动参数把窗口创建在屏幕外，就绪后一次性设为「最小化 + 屏幕内还原位置」。
 7. 会话层只对外暴露行为级端口。`send(method, params)` 与 `waitEvent(method)` 不离层。
@@ -56,6 +56,7 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 | `docs/publish-config.md` | 投稿配置字段表 |
 | `docs/refs/bilibili/` | 站点实测事实 |
 | `docs/content-policy.md` | 公开文字硬约束 |
+| `docs/control-file.md` | 写操作本地控制文件：落点、字段、上游溯源与脱敏口径 |
 | `docs/refs/playwright/` | Playwright 与 MCP 的地址、锁定版本、反节流开关 |
 | `docs/adr/0001-playwright-browser-channel.md` | 通道为什么换成 Playwright |
 | `docs/adr/0002-embed-playwright-mcp.md` | MCP 为什么嵌入、记录怎么接 |

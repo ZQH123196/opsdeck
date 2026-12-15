@@ -67,7 +67,7 @@ pnpm dev tui
 OPSDECK_MCP=1 pnpm dev mcp
 ```
 
-状态目录默认在 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖。每次写操作在 `runs/` 下落一份运行记录。
+状态目录默认在 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖。每次写操作在 `runs/<kind>/<stamp>/` 下落一份运行记录 `record.json`，并在同目录落一份不上传的本地控制文件 `control.json`（opsdeck commit、环境、参数与源产物摘要，见 [docs/control-file.md](docs/control-file.md)）。
 
 ## 分层
 
@@ -119,6 +119,7 @@ WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连�
 ## 文档
 
 - [分层](docs/architecture.md)
+- [写操作控制文件](docs/control-file.md)
 - [命令面](docs/cli.md)
 - [投稿配置](docs/publish-config.md)
 - [页面模型](docs/page-model.md)
