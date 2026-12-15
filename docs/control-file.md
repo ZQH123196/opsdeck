@@ -95,16 +95,22 @@
       "modifiedAt": "2026-12-15T10:00:02+08:00",
       "sha256": "…64 位十六进制…",
       "upstreamControl": {
-        "path": "/abs/path/final_ch1.mp4.control.json",
-        "fileName": "final_ch1.mp4.control.json",
+        "path": "/abs/path/final_书名_now_1-30.xml",
+        "fileName": "final_书名_now_1-30.xml",
         "sha256": "…64 位十六进制…",
         "provenance": {
+          "schemaVersion": 1,
           "producer": "trans_app",
           "commit": "…40 位十六进制…",
-          "commitTime": "2026-12-15T09:00:00+08:00",
-          "producedAt": "2026-12-15T10:00:00+08:00",
-          "environment": { "node": "v22.17.0" },
-          "params": { "model": "doubao" }
+          "commitDate": "2026-12-15T09:00:00+08:00",
+          "commitStatus": "resolved",
+          "generatedAt": "2026-12-15T10:00:00+08:00",
+          "environment": {
+            "os": { "platform": "linux", "release": "6.6.87.2-microsoft-standard-WSL2", "arch": "x64" },
+            "runtime": { "name": "node", "version": "v22.17.0" },
+            "tools": { "ffmpeg": "7.1" }
+          },
+          "parameters": { "model": "doubao" }
         }
       }
     }
@@ -172,14 +178,35 @@
 
 字段：`path`（绝对路径）、`fileName`、`exists`、`sizeBytes`、`modifiedAt`（北京时间）、`sha256`（流式算，不整段读入内存）、`error`（存在性问题时说明原因）、`upstreamControl`（上游控制文件引用，没有为 `null`）。
 
-**上游控制文件引用**：用于把 opsdeck 的这次操作与 trans_app 产出该源产物的那次构建关联起来。查找顺序（只读）：
+**上游控制文件引用**：用于把 opsdeck 的这次操作与 trans_app 产出该源产物的那次构建关联起来。上游约定以 trans_app 开发定稿为准（还在合并流程中，最终以合并版为准）：
 
-1. 源文件同目录：`<源文件名>.control.json`、`<去扩展名>.control.json`、`control.json`、`control.jsonc`、`manifest.json`。
-2. 源文件所在目录向上最多三层的 `manifest.json`（例如 trans_app 成片/封面所在书目录的 `manifest.json`）。
+- 统一溯源块字段（控制文件顶层 `provenance`，或 XML `<Provenance>` 的 CDATA 内 JSON）：
 
-只认能解析且带明确溯源字段的 JSON/JSONC：优先 `provenance`（或 `trace`）对象；否则看顶层是否含 `commit` / `commitSha` / `producedAt` / `generatedAt` 之一，并摘取 `producer`、`tool`、`source`、`commit`、`commitSha`、`commitTime`、`commitDate`、`builtAt`、`producedAt`、`generatedAt`、`createdAt`、`date`、`environment`、`params`、`parameters`、`arguments`。命中的文件记 `path`、`fileName`、`sha256` 与摘出的 `provenance`（同样脱敏）；普通 JSON 或没有溯源字段的控制文件不会当成上游溯源引用，返回 `null`。
+  ```json
+  {
+    "schemaVersion": 1,
+    "producer": "trans_app",
+    "commit": "<完整 40 位 SHA> 或 null",
+    "commitDate": "<ISO-8601 带偏移> 或 null",
+    "commitStatus": "resolved 或 unavailable",
+    "generatedAt": "<+08:00 ISO>",
+    "environment": {
+      "os": { "platform": "…", "release": "…", "arch": "…" },
+      "runtime": { "name": "…", "version": "…" },
+      "tools": { "…": "…" }
+    },
+    "parameters": { "…": "本次实际配置/参数，已脱敏" }
+  }
+  ```
 
-trans_app 预计在控制文件里放统一溯源块 `provenance`，字段预期为 `producer: "trans_app"`、`commitSha`（完整 40 位）、`commitDate`、`generatedAt`、`environment`、`parameters`。opsdeck 原样摘录这些字段，不重命名字段；若对方最终字段名调整，只需同步 `PROVENANCE_KEYS` 与 `hasProvenanceSignal`。
+  `commitStatus = "unavailable"` 时 `commit` 与 `commitDate` 必须为 `null`。trans_app 的落点包括：成片同目录同名 `.xml`（`final_<书名>_<模式段>_<起章>-<止章>.xml`）的 `<Provenance>` 元素；`manifest.json`（如 `<manifestRoot>/final-video/<productLine>/<bookName>/manifest.json`）；封面 `<image_gen>/<bookName>/_prompt/cover_base.json` 顶层 `provenance`；其余控制文件（`pipeline-trace.jsonl`、`controlFile.jsonc`、`<新书名>.jsonc`、`index.jsonc`、`.geom.json`、`.segments.json` 等）也带同一块。旧产物可能没有 `provenance`。
+
+- opsdeck 查找顺序（只读，从近到远）：
+  1. 源文件同目录同名 `<去扩展名>.xml` 的 `<Provenance>` CDATA（成片说明）。
+  2. 源文件同目录：`<源文件名>.control.json`、`<去扩展名>.control.json`、`control.json`、`control.jsonc`、`manifest.json`、`_prompt/cover_base.json`。
+  3. 源文件所在目录向上最多三级的 `manifest.json` 与 `_prompt/cover_base.json`（例如封面 `<bookName>/<语言>/cover.png` 对应 `<bookName>/_prompt/cover_base.json`）。
+- 解析口径：JSON/JSONC 支持 `//`、`/* */` 注释与尾逗号；XML 读 `<Provenance>` 元素。控制文件顶层有 `provenance`（或 `trace`）对象时**整体引用**该对象（保留 `schemaVersion`、`commitStatus` 等全部字段）；只有顶层散字段时按已知键摘取（`schemaVersion`、`producer`、`tool`、`source`、`commit`、`commitSha`、`commitTime`、`commitDate`、`commitStatus`、`builtAt`、`producedAt`、`generatedAt`、`createdAt`、`date`、`environment`、`params`、`parameters`、`arguments`）。命中的文件记 `path`、`fileName`、`sha256` 与摘出的 `provenance`（同样脱敏）；普通 JSON/XML 或没有可识别溯源字段的文件不会被当成上游控制文件，返回 `null`。
+- 已知边界：`manifest.json` 与 `cover_base.json` 的根目录可能与成片/图片存储根目录不同，opsdeck 只在源文件同目录与祖先目录里找。如果源文件被复制到别的目录（例如成片旁的封面调试副本 `cover_<语言>.<ext>`），可能找不到对应上游控制文件，`upstreamControl` 如实为 `null`，不猜。
 
 ## 4. 不做什么
 

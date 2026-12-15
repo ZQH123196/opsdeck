@@ -235,6 +235,76 @@ describe('源产物摘要', () => {
     })
   })
 
+  it('从成片同名 xml 的 <Provenance> CDATA 引用溯源块（含 commitStatus=unavailable）', () => {
+    const directory = makeTempDir()
+    const video = join(directory, 'final_书名_now_1-30.mp4')
+    writeFileSync(video, 'video')
+    const xmlPath = join(directory, 'final_书名_now_1-30.xml')
+    const provenance = {
+      schemaVersion: 1,
+      producer: 'trans_app',
+      commit: null,
+      commitDate: null,
+      commitStatus: 'unavailable',
+      generatedAt: '2026-12-16T08:00:00+08:00',
+      environment: { os: { platform: 'linux', release: '6.6.0', arch: 'x64' }, runtime: { name: 'node', version: 'v22.17.0' } },
+      parameters: { model: 'doubao', token: 'should-hide' },
+    }
+    writeFileSync(
+      xmlPath,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<FinalVideoManifest>
+  <Provenance><![CDATA[${JSON.stringify(provenance)}]]></Provenance>
+</FinalVideoManifest>`,
+    )
+
+    const source = describeSourceFile({ role: 'video', path: video })
+    expect(source.upstreamControl?.path).toBe(xmlPath)
+    expect(source.upstreamControl?.fileName).toBe('final_书名_now_1-30.xml')
+    expect(source.upstreamControl?.provenance).toEqual({
+      ...provenance,
+      parameters: { model: 'doubao', token: '***' },
+    })
+  })
+
+  it('封面在祖先 _prompt/cover_base.json 的 provenance 块里找到上游溯源', () => {
+    const directory = makeTempDir()
+    const imageGen = join(directory, 'bookA')
+    const coverDirectory = join(imageGen, 'zh-Hans')
+    mkdirSync(coverDirectory, { recursive: true })
+    mkdirSync(join(imageGen, '_prompt'), { recursive: true })
+    const cover = join(coverDirectory, 'cover.png')
+    writeFileSync(cover, 'cover')
+    const coverBase = join(imageGen, '_prompt', 'cover_base.json')
+    writeFileSync(
+      coverBase,
+      JSON.stringify({
+        schemaVersion: 2,
+        prompt: 'base prompt',
+        provenance: {
+          schemaVersion: 1,
+          producer: 'trans_app',
+          commit: '1'.repeat(40),
+          commitDate: '2026-12-16T07:00:00+08:00',
+          commitStatus: 'resolved',
+          generatedAt: '2026-12-16T08:00:00+08:00',
+          environment: {},
+          parameters: { aspect: '16:9' },
+        },
+      }),
+    )
+    const reference = findUpstreamControl(cover)
+    expect(reference?.path).toBe(coverBase)
+    expect(reference?.provenance).toMatchObject({
+      schemaVersion: 1,
+      producer: 'trans_app',
+      commit: '1'.repeat(40),
+      commitStatus: 'resolved',
+      generatedAt: '2026-12-16T08:00:00+08:00',
+      parameters: { aspect: '16:9' },
+    })
+  })
+
   it('没有溯源字段的普通 JSON 不当成上游控制文件', () => {
     const directory = makeTempDir()
     const video = join(directory, 'video.mp4')

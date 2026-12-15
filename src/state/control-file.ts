@@ -252,9 +252,10 @@ export function buildControlFile(
 /**
  * 在源产物周围找上游 trans_app 控制文件并摘出溯源块。
  *
- * 只认带明确溯源字段的 JSON/JSONC：同目录的 `<源文件>.control.json`、
- * `<去扩展名>.control.json`、`control.json`、`control.jsonc`、`manifest.json`，
- * 以及向上至多三级的 `manifest.json`。找不到或没有溯源字段返回 null，不把普通文件当控制文件。
+ * 只认带明确溯源字段的控制文件：同目录同名 `.xml`（成片说明的 `<Provenance>` CDATA）、
+ * `<源文件>.control.json`、`<去扩展名>.control.json`、`control.json`、`control.jsonc`、
+ * `manifest.json`、`_prompt/cover_base.json`，以及向上至多三级的 `manifest.json` 与
+ * `_prompt/cover_base.json`。找不到或没有溯源字段返回 null，不把普通文件当控制文件。
  */
 export function findUpstreamControl(sourcePath: string): UpstreamControlReference | null {
   for (const candidate of upstreamCandidates(sourcePath)) {
@@ -270,11 +271,13 @@ function upstreamCandidates(sourcePath: string): string[] {
   const name = basename(sourcePath)
   const stem = name.replace(/\.[^.]+$/, '')
   const direct = [
+    join(directory, `${stem}.xml`),
     join(directory, `${name}.control.json`),
     join(directory, `${stem}.control.json`),
     join(directory, 'control.json'),
     join(directory, 'control.jsonc'),
     join(directory, 'manifest.json'),
+    join(directory, '_prompt', 'cover_base.json'),
   ]
   const ancestors: string[] = []
   let current = directory
@@ -282,20 +285,26 @@ function upstreamCandidates(sourcePath: string): string[] {
     const parent = dirname(current)
     if (parent === current) break
     ancestors.push(join(parent, 'manifest.json'))
+    ancestors.push(join(parent, '_prompt', 'cover_base.json'))
     current = parent
   }
   return [...direct, ...ancestors]
 }
 
 function readUpstreamControl(path: string): UpstreamControlReference | null {
-  let parsed: unknown
+  let provenance: Record<string, unknown> | null = null
   try {
-    parsed = JSON.parse(stripJsonComments(readFileSync(path, 'utf8')))
+    const text = readFileSync(path, 'utf8')
+    if (path.toLowerCase().endsWith('.xml')) {
+      provenance = readXmlProvenance(text)
+    } else {
+      const parsed: unknown = JSON.parse(stripJsonComments(text))
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      provenance = extractProvenance(parsed as Record<string, unknown>)
+    }
   } catch {
     return null
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const provenance = extractProvenance(parsed as Record<string, unknown>)
   if (provenance === null) return null
   let sha: string | null = null
   try {
@@ -311,7 +320,27 @@ function readUpstreamControl(path: string): UpstreamControlReference | null {
   }
 }
 
+/** 从成片说明 XML 的 `<Provenance>` 元素读溯源块（JSON 在 CDATA 里）。 */
+export function readXmlProvenance(xml: string): Record<string, unknown> | null {
+  const match = /<Provenance\b[^>]*>([\s\S]*?)<\/Provenance>/i.exec(xml)
+  if (!match) return null
+  let body = (match[1] ?? '').trim()
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(body)
+  if (cdata !== null) {
+    body = (cdata[1] ?? '').trim()
+  }
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const record = parsed as Record<string, unknown>
+    return hasProvenanceSignal(record) ? record : null
+  } catch {
+    return null
+  }
+}
+
 const PROVENANCE_KEYS = [
+  'schemaVersion',
   'producer',
   'tool',
   'source',
@@ -319,6 +348,7 @@ const PROVENANCE_KEYS = [
   'commitSha',
   'commitTime',
   'commitDate',
+  'commitStatus',
   'builtAt',
   'producedAt',
   'generatedAt',
@@ -345,11 +375,14 @@ function hasProvenanceSignal(value: Record<string, unknown>): boolean {
   return (
     typeof value['commit'] === 'string' ||
     typeof value['commitSha'] === 'string' ||
+    value['commitStatus'] === 'resolved' ||
+    value['commitStatus'] === 'unavailable' ||
     typeof value['producedAt'] === 'string' ||
     typeof value['generatedAt'] === 'string' ||
     (isRecord(value['provenance']) &&
       (typeof value['provenance']['commit'] === 'string' ||
-        typeof value['provenance']['commitSha'] === 'string'))
+        typeof value['provenance']['commitSha'] === 'string' ||
+        typeof value['provenance']['generatedAt'] === 'string'))
   )
 }
 
