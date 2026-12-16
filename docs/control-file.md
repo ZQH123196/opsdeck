@@ -26,7 +26,7 @@
 
 - 命令面四个写操作流程（`upload`、`edit`、`comment`、`reply`）都会落控制文件。
 - `comment --read` 复用 comment 流程，也落一份，`params.readOnly = true`。
-- 内嵌 MCP 灵活路径（`OPSDECK_MCP=1`）只有 MCP 调用日志，不落控制文件。见第 6 节。
+- 内嵌 MCP 灵活路径（`OPSDECK_MCP=1`）只有 MCP 调用日志，不落控制文件。见第 5 节。
 
 ## 3. 格式（schemaVersion 1）
 
@@ -145,7 +145,7 @@
 |---|---|
 | `platform` / `arch` | `process.platform` / `process.arch` |
 | `osRelease` | 内核 release |
-| `wsl` / `wslDistro` | 是否 WSL 与发行版名（取自环境变量或内核 release），非 WSL 为 `false` / `null` |
+| `wsl` / `wslDistro` | 是否 WSL 与发行版名（取自环境变量 `WSL_DISTRO_NAME`，缺失为 `null`），非 WSL 为 `false` / `null` |
 | `node` | Node 版本（`process.version`） |
 | `chrome` | 浏览器版本，取自本账号专用 Chrome 的 CDP `/json/version` 的 `Browser` 字段；读不到为 `null` |
 
@@ -160,10 +160,11 @@
 | `comment` | `bvid`、`account`、`text`、`readOnly`、`pin`、`pinMatch`、`deleteMatch` |
 | `reply` | `bvid`、`account`、`match`、`text` |
 
-脱敏口径：
+脱敏口径（与 trans_app provenance 的敏感键判定一致）：
 
-- 键名命中 `cookie`、`token`、`csrf`、`secret`、`password`、`passwd`、`credential`、`authorization`、`api-key`/`api_key`、`session`（不区分大小写）的值一律写成 `"***"`。
-- 字符串里的签名查询参数 `csrf` / `w_rid` / `wts` / `b_wet` / `t` 的值替换成 `***`。
+- 键名按 camelCase / snake_case / kebab-case 拆词后比对；词命中 `cookie`、`token`、`csrf`、`secret`、`password`、`passwd`、`credential`、`credentials`、`authorization`、`session`，或紧凑键名命中 `apikey`、`secretkey`、`accesskey`、`privatekey`、`clientsecret`、`sessdata` 的值一律写成 `"***"`。
+- `maxOutputTokens`、`chunkMaxTokens`、`tokenizer` 等合法参数不误判。
+- 字符串里 URL 查询串（`?` 或 `&` 之后）的签名参数 `csrf` / `w_rid` / `wts` / `b_wet` / `t` 的值替换成 `***`；普通正文里的同形文本不改。
 - 控制文件不写 cookie、凭据、请求头与站点会话信息。
 
 ### 3.4 `sources`：源产物与上游溯源
@@ -178,7 +179,7 @@
 
 字段：`path`（绝对路径）、`fileName`、`exists`、`sizeBytes`、`modifiedAt`（北京时间）、`sha256`（流式算，不整段读入内存）、`error`（存在性问题时说明原因）、`upstreamControl`（上游控制文件引用，没有为 `null`）。
 
-**上游控制文件引用**：用于把 opsdeck 的这次操作与 trans_app 产出该源产物的那次构建关联起来。上游约定以 trans_app 开发定稿为准（还在合并流程中，最终以合并版为准）：
+**上游控制文件引用**：用于把 opsdeck 的这次操作与 trans_app 产出该源产物的那次构建关联起来。上游约定以 trans_app 已合并的定稿为准：
 
 - 统一溯源块字段（控制文件顶层 `provenance`，或 XML `<Provenance>` 的 CDATA 内 JSON）：
 
@@ -204,9 +205,13 @@
 - opsdeck 查找顺序（只读，从近到远）：
   1. 源文件同目录同名 `<去扩展名>.xml` 的 `<Provenance>` CDATA（成片说明）。
   2. 源文件同目录：`<源文件名>.control.json`、`<去扩展名>.control.json`、`control.json`、`control.jsonc`、`manifest.json`、`_prompt/cover_base.json`。
-  3. 源文件所在目录向上最多三级的 `manifest.json` 与 `_prompt/cover_base.json`（例如封面 `<bookName>/<语言>/cover.png` 对应 `<bookName>/_prompt/cover_base.json`）。
-- 解析口径：JSON/JSONC 支持 `//`、`/* */` 注释与尾逗号；XML 读 `<Provenance>` 元素。控制文件顶层有 `provenance`（或 `trace`）对象时**整体引用**该对象（保留 `schemaVersion`、`commitStatus` 等全部字段）；只有顶层散字段时按已知键摘取（`schemaVersion`、`producer`、`tool`、`source`、`commit`、`commitSha`、`commitTime`、`commitDate`、`commitStatus`、`builtAt`、`producedAt`、`generatedAt`、`createdAt`、`date`、`environment`、`params`、`parameters`、`arguments`）。命中的文件记 `path`、`fileName`、`sha256` 与摘出的 `provenance`（同样脱敏）；普通 JSON/XML 或没有可识别溯源字段的文件不会被当成上游控制文件，返回 `null`。
-- 已知边界：`manifest.json` 与 `cover_base.json` 的根目录可能与成片/图片存储根目录不同，opsdeck 只在源文件同目录与祖先目录里找。如果源文件被复制到别的目录（例如成片旁的封面调试副本 `cover_<语言>.<ext>`），可能找不到对应上游控制文件，`upstreamControl` 如实为 `null`，不猜。
+  3. 源文件所在目录向上最多三级的 `manifest.json` 与 `_prompt/cover_base.json`（例如真实布局封面 `<image_gen>/<bookName>/cover_<语言>.png` 对应 `<image_gen>/<bookName>/_prompt/cover_base.json`）。
+- 解析口径：JSON/JSONC 支持 `//`、`/* */` 注释与尾逗号；XML 读 `<Provenance>` 元素。
+  - 顶层 `provenance` 对象或 XML CDATA 必须是 trans_app 定稿形状：`schemaVersion = 1`、`producer = "trans_app"`、`commitStatus` 为 `resolved` / `unavailable`、`generatedAt` 为字符串、`environment` 与 `parameters` 为对象、`commit` 为完整 40 位小写 SHA 或 `null`、`commitDate` 为字符串或 `null`；`resolved` 必须有 commit，`unavailable` 时 commit 与 commitDate 必须为 `null`。命中后**整体引用**该对象（保留全部字段）。
+  - 顶层散字段（旧/其他格式）只在同时有完整 40 位 commit（`commit` 或 `commitSha`）与日期字段（`generatedAt` / `producedAt` / `commitDate` / `createdAt` / `date`）时按已知键摘取；只有时间戳或只有 `trace` 对象的文件不认。
+  - 普通 JSON/XML（例如带 `generatedAt` 的普通 `manifest.json`）不会被当成上游控制文件，返回 `null`。
+  - 命中的文件记 `path`、`fileName`、`sha256` 与摘出的 `provenance`（同样脱敏）。
+- 已知边界：`manifest.json` 与 `cover_base.json` 的根目录可能与成片/图片存储根目录不同，opsdeck 只在源文件同目录与祖先目录里找。如果源文件被复制到别的目录（例如成片模式目录里的封面调试副本 `cover_<语言>.<ext>`），可能找不到对应上游控制文件，`upstreamControl` 如实为 `null`，不猜。
 
 ## 4. 不做什么
 
@@ -219,6 +224,7 @@
 
 - MCP 灵活路径（`OPSDECK_MCP=1`）的写入不经过流程层，不落 `control.json`，只落 MCP 调用日志（`docs/adr/0002-embed-playwright-mcp.md`）。
 - 源文件在操作结束后才计算校验摘要；操作期间源文件被改写时，摘要反映的是操作结束时的内容。
+- `sha256` 是收尾阶段同步流式读取；CLI 单进程无并发请求，但超大视频会让收尾短暂等待，不影响已完成的站点操作结果。
 - `chrome` 版本通过调试端口读取；端口不可达时为 `null`，不阻断记录。
 - 未固化构建（`pnpm dev`）的 `producer.commit` 为 `null`；要带 commit 溯源请使用 `pnpm build` 后的 `dist/cli/main.js`。
 
@@ -228,5 +234,5 @@
 
 - `src/state/control-file.spec.ts`：字段完整性、未固化构建如实留空、参数脱敏、源文件摘要与缺失处理、上游控制文件查找与 JSONC 解析。
 - `src/state/run-record.spec.ts`：同目录落 `record.json` + `control.json`、`record.controlFile` 回指、控制文件失败不阻断运行记录。
-- `src/build-info.spec.ts`：固化信息读取、缺文件标 `unstamped`、非法/短 SHA 不冒充完整 SHA。
+- `src/build-info.spec.ts`：固化信息读取、缺文件标 `unstamped`、非法/短 SHA 不冒充完整 SHA、损坏 `build-info.json` 直接抛错、`write-build-info.mjs` 在无 git/干净/dirty 下的输出。
 - `src/flows/control-input.spec.ts`：四个写操作的控制文件输入摘要与源产物列表。

@@ -123,16 +123,22 @@ describe('参数脱敏', () => {
     const redacted = redactControlValue({
       bvid: 'BV1xx411c7mD',
       cookie: 'SESSDATA=abc',
-      nested: { csrf: '1234', token: 'xyz', headers: { Authorization: 'Bearer abc' } },
-      text: '普通正文',
+      nested: { csrf: '1234', token: 'xyz', accessToken: 'abc', headers: { Authorization: 'Bearer abc' } },
+      maxOutputTokens: 2048,
+      chunkMaxTokens: 4096,
+      tokenizer: 'cl100k_base',
+      text: '普通正文 t=not-a-param',
       url: 'https://example.test/api?w_rid=deadbeef&csrf=1234&plain=1',
       list: [{ apiKey: 'secret' }, 'ok'],
     })
     expect(redacted).toEqual({
       bvid: 'BV1xx411c7mD',
       cookie: '***',
-      nested: { csrf: '***', token: '***', headers: { Authorization: '***' } },
-      text: '普通正文',
+      nested: { csrf: '***', token: '***', accessToken: '***', headers: { Authorization: '***' } },
+      maxOutputTokens: 2048,
+      chunkMaxTokens: 4096,
+      tokenizer: 'cl100k_base',
+      text: '普通正文 t=not-a-param',
       url: 'https://example.test/api?w_rid=***&csrf=***&plain=1',
       list: [{ apiKey: '***' }, 'ok'],
     })
@@ -177,14 +183,19 @@ describe('源产物摘要', () => {
     writeFileSync(
       upstreamPath,
       JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 3,
         provenance: {
+          schemaVersion: 1,
           producer: 'trans_app',
           commit: 'b'.repeat(40),
-          commitTime: '2026-12-15T09:00:00+08:00',
-          producedAt: '2026-12-15T10:00:00+08:00',
-          environment: { node: 'v22.17.0' },
-          params: { model: 'doubao', apiKey: 'should-hide' },
+          commitDate: '2026-12-15T09:00:00+08:00',
+          commitStatus: 'resolved',
+          generatedAt: '2026-12-15T10:00:00+08:00',
+          environment: {
+            os: { platform: 'linux', release: '6.6.0', arch: 'x64' },
+            runtime: { name: 'node', version: 'v22.17.0' },
+          },
+          parameters: { model: 'doubao', apiKey: 'should-hide', maxOutputTokens: 2048 },
         },
       }),
     )
@@ -195,44 +206,67 @@ describe('源产物摘要', () => {
     expect(source.upstreamControl?.fileName).toBe('final_ch1.mp4.control.json')
     expect(source.upstreamControl?.sha256).toMatch(/^[0-9a-f]{64}$/)
     expect(source.upstreamControl?.provenance).toEqual({
+      schemaVersion: 1,
       producer: 'trans_app',
       commit: 'b'.repeat(40),
-      commitTime: '2026-12-15T09:00:00+08:00',
-      producedAt: '2026-12-15T10:00:00+08:00',
-      environment: { node: 'v22.17.0' },
-      params: { model: 'doubao', apiKey: '***' },
+      commitDate: '2026-12-15T09:00:00+08:00',
+      commitStatus: 'resolved',
+      generatedAt: '2026-12-15T10:00:00+08:00',
+      environment: {
+        os: { platform: 'linux', release: '6.6.0', arch: 'x64' },
+        runtime: { name: 'node', version: 'v22.17.0' },
+      },
+      parameters: { model: 'doubao', apiKey: '***', maxOutputTokens: 2048 },
     })
   })
 
-  it('识别 trans_app 约定字段：commitSha / commitDate / generatedAt / environment / parameters', () => {
+  it('带 generatedAt 的普通 manifest.json 不会被误当成上游控制文件', () => {
     const directory = makeTempDir()
-    const video = join(directory, 'final.mp4')
+    const nested = join(directory, 'book', 'zh-Hans', 'mode')
+    mkdirSync(nested, { recursive: true })
+    const video = join(nested, 'final.mp4')
     writeFileSync(video, 'video')
-    const manifest = join(directory, 'manifest.json')
     writeFileSync(
-      manifest,
+      join(directory, 'book', 'manifest.json'),
       JSON.stringify({
-        schemaVersion: 3,
-        provenance: {
-          producer: 'trans_app',
-          commitSha: 'f'.repeat(40),
-          commitDate: '2026-12-15T09:00:00+08:00',
-          generatedAt: '2026-12-15T10:00:00+08:00',
-          environment: { os: 'linux', node: 'v22.17.0' },
-          parameters: { model: 'doubao', cookie: 'SESSDATA=x' },
-        },
+        schemaVersion: 1,
+        generatedAt: '2026-12-15T10:00:00+08:00',
+        producer: 'other-tool',
+        entries: [],
       }),
     )
-    const reference = findUpstreamControl(video)
-    expect(reference?.path).toBe(manifest)
-    expect(reference?.provenance).toEqual({
-      producer: 'trans_app',
-      commitSha: 'f'.repeat(40),
-      commitDate: '2026-12-15T09:00:00+08:00',
-      generatedAt: '2026-12-15T10:00:00+08:00',
-      environment: { os: 'linux', node: 'v22.17.0' },
-      parameters: { model: 'doubao', cookie: '***' },
-    })
+    expect(findUpstreamControl(video)).toBeNull()
+  })
+
+  it('非 trans_app 或字段自相矛盾的 provenance 不认', () => {
+    expect(
+      extractProvenance({
+        provenance: {
+          schemaVersion: 1,
+          producer: 'other-tool',
+          commit: null,
+          commitDate: null,
+          commitStatus: 'unavailable',
+          generatedAt: '2026-12-15T10:00:00+08:00',
+          environment: {},
+          parameters: {},
+        },
+      }),
+    ).toBeNull()
+    expect(
+      extractProvenance({
+        provenance: {
+          schemaVersion: 1,
+          producer: 'trans_app',
+          commit: null,
+          commitDate: null,
+          commitStatus: 'resolved',
+          generatedAt: '2026-12-15T10:00:00+08:00',
+          environment: {},
+          parameters: {},
+        },
+      }),
+    ).toBeNull()
   })
 
   it('从成片同名 xml 的 <Provenance> CDATA 引用溯源块（含 commitStatus=unavailable）', () => {
@@ -267,13 +301,11 @@ describe('源产物摘要', () => {
     })
   })
 
-  it('封面在祖先 _prompt/cover_base.json 的 provenance 块里找到上游溯源', () => {
+  it('真实布局封面 <bookName>/cover_<语言>.png 在 _prompt/cover_base.json 找到上游溯源', () => {
     const directory = makeTempDir()
     const imageGen = join(directory, 'bookA')
-    const coverDirectory = join(imageGen, 'zh-Hans')
-    mkdirSync(coverDirectory, { recursive: true })
     mkdirSync(join(imageGen, '_prompt'), { recursive: true })
-    const cover = join(coverDirectory, 'cover.png')
+    const cover = join(imageGen, 'cover_zh-Hans.png')
     writeFileSync(cover, 'cover')
     const coverBase = join(imageGen, '_prompt', 'cover_base.json')
     writeFileSync(
@@ -288,7 +320,10 @@ describe('源产物摘要', () => {
           commitDate: '2026-12-16T07:00:00+08:00',
           commitStatus: 'resolved',
           generatedAt: '2026-12-16T08:00:00+08:00',
-          environment: {},
+          environment: {
+            os: { platform: 'linux', release: '6.6.0', arch: 'x64' },
+            runtime: { name: 'node', version: 'v22.17.0' },
+          },
           parameters: { aspect: '16:9' },
         },
       }),
@@ -303,6 +338,31 @@ describe('源产物摘要', () => {
       generatedAt: '2026-12-16T08:00:00+08:00',
       parameters: { aspect: '16:9' },
     })
+  })
+
+  it('成片模式目录里的封面调试副本找不到上游控制文件，返回 null', () => {
+    const directory = makeTempDir()
+    const modeDirectory = join(directory, 'final_video', 'tts', 'book', 'zh-Hans', 'now')
+    mkdirSync(modeDirectory, { recursive: true })
+    const coverCopy = join(modeDirectory, 'cover_zh-Hans.png')
+    writeFileSync(coverCopy, 'cover copy')
+    mkdirSync(join(directory, 'image_gen', 'book', '_prompt'), { recursive: true })
+    writeFileSync(
+      join(directory, 'image_gen', 'book', '_prompt', 'cover_base.json'),
+      JSON.stringify({
+        provenance: {
+          schemaVersion: 1,
+          producer: 'trans_app',
+          commit: '2'.repeat(40),
+          commitDate: '2026-12-16T07:00:00+08:00',
+          commitStatus: 'resolved',
+          generatedAt: '2026-12-16T08:00:00+08:00',
+          environment: {},
+          parameters: {},
+        },
+      }),
+    )
+    expect(findUpstreamControl(coverCopy)).toBeNull()
   })
 
   it('没有溯源字段的普通 JSON 不当成上游控制文件', () => {
@@ -325,16 +385,28 @@ describe('源产物摘要', () => {
       `{
         // 注释
         "provenance": {
+          "schemaVersion": 1,
+          "producer": "trans_app",
           "commit": "${'c'.repeat(40)}",
-          "producedAt": "2026-12-15T10:00:00+08:00",
+          "commitDate": "2026-12-15T09:00:00+08:00",
+          "commitStatus": "resolved",
+          "generatedAt": "2026-12-15T10:00:00+08:00",
+          "environment": { "os": {}, "runtime": {} },
+          "parameters": { "chapter": 1 },
         }
       }`,
     )
     const reference = findUpstreamControl(video)
     expect(reference?.path).toBe(join(directory, 'book', 'manifest.json'))
     expect(reference?.provenance).toEqual({
+      schemaVersion: 1,
+      producer: 'trans_app',
       commit: 'c'.repeat(40),
-      producedAt: '2026-12-15T10:00:00+08:00',
+      commitDate: '2026-12-15T09:00:00+08:00',
+      commitStatus: 'resolved',
+      generatedAt: '2026-12-15T10:00:00+08:00',
+      environment: { os: {}, runtime: {} },
+      parameters: { chapter: 1 },
     })
   })
 })
@@ -357,7 +429,10 @@ describe('上游溯源块识别', () => {
     })
   })
 
-  it('没有 commit/产出时间时返回 null', () => {
+  it('顶层散字段只有时间戳或只有 trace 时返回 null', () => {
     expect(extractProvenance({ note: 'x' })).toBeNull()
+    expect(extractProvenance({ generatedAt: '2026-12-15T10:00:00+08:00', parameters: {} })).toBeNull()
+    expect(extractProvenance({ trace: { commit: 'a'.repeat(40), producedAt: '2026-12-15T10:00:00+08:00' } })).toBeNull()
+    expect(extractProvenance({ commit: 'a'.repeat(40) })).toBeNull()
   })
 })

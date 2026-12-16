@@ -108,21 +108,69 @@ export interface ControlDeps {
   findUpstream?: (sourcePath: string) => UpstreamControlReference | null
 }
 
-const SENSITIVE_KEY = /(cookie|token|csrf|secret|password|passwd|credential|authorization|api[-_]?key|session)/i
-const SENSITIVE_QUERY = /\b(csrf|w_rid|wts|b_wet|t)=([^&\s"']+)/gi
+const SECRET_WORDS = new Set([
+  'token',
+  'secret',
+  'password',
+  'passwd',
+  'authorization',
+  'cookie',
+  'credential',
+  'credentials',
+  'session',
+  'csrf',
+])
+const SECRET_COMPACT_KEYS = new Set([
+  'apikey',
+  'secretkey',
+  'accesskey',
+  'privatekey',
+  'clientsecret',
+  'sessdata',
+])
+/** 只匹配 URL 查询串里的签名参数，避免误改普通正文里的 ` t=`。 */
+const SENSITIVE_QUERY = /(?<=[?&])(csrf|w_rid|wts|b_wet|t)=([^&\s"']+)/gi
+const REDACTED = '***'
+
+/**
+ * 敏感键判定：按 camelCase / snake_case / kebab-case 拆词后比对。
+ * 口径与 trans_app provenance 一致，避免把 maxOutputTokens、tokenizer 等合法参数误判为 token。
+ */
+export function isSecretKey(key: string): boolean {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[^A-Za-z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (words.length === 0) return false
+  if (SECRET_COMPACT_KEYS.has(words.join(''))) return true
+  return words.some((word) => SECRET_WORDS.has(word))
+}
 
 /** 按敏感键名脱敏，并清掉字符串里常见的签名查询参数。数组与嵌套对象递归处理。 */
 export function redactControlValue(value: unknown): unknown {
+  return redactValue(value, new WeakSet<object>())
+}
+
+function redactValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'string') {
     return value.replace(SENSITIVE_QUERY, '$1=***')
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactControlValue(item))
+    return value.map((item) => redactValue(item, seen))
   }
   if (value !== null && typeof value === 'object') {
+    if (seen.has(value)) return '[Circular]'
+    seen.add(value)
     const result: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      result[key] = SENSITIVE_KEY.test(key) ? '***' : redactControlValue(item)
+      if (isSecretKey(key)) {
+        result[key] = REDACTED
+      } else {
+        result[key] = redactValue(item, seen)
+      }
     }
     return result
   }
@@ -281,7 +329,7 @@ function upstreamCandidates(sourcePath: string): string[] {
   ]
   const ancestors: string[] = []
   let current = directory
-  for (let depth = 0; depth < 4; depth += 1) {
+  for (let depth = 0; depth < 3; depth += 1) {
     const parent = dirname(current)
     if (parent === current) break
     ancestors.push(join(parent, 'manifest.json'))
@@ -333,7 +381,7 @@ export function readXmlProvenance(xml: string): Record<string, unknown> | null {
     const parsed: unknown = JSON.parse(body)
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     const record = parsed as Record<string, unknown>
-    return hasProvenanceSignal(record) ? record : null
+    return isTransAppProvenance(record) ? record : null
   } catch {
     return null
   }
@@ -360,30 +408,40 @@ const PROVENANCE_KEYS = [
   'arguments',
 ] as const
 
-/** 识别统一溯源块：优先 `provenance` / `trace` 对象，其次顶层已知字段。 */
-export function extractProvenance(document: Record<string, unknown>): Record<string, unknown> | null {
-  for (const key of ['provenance', 'trace']) {
-    const candidate = document[key]
-    if (isRecord(candidate) && hasProvenanceSignal(candidate)) {
-      return candidate
-    }
-  }
-  return hasProvenanceSignal(document) ? pickProvenanceKeys(document) : null
+const FULL_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/
+
+/** trans_app 定稿溯源块判定。普通 manifest 即使带 generatedAt 也不会被认成溯源块。 */
+export function isTransAppProvenance(value: Record<string, unknown>): boolean {
+  const commit = value['commit']
+  const commitDate = value['commitDate']
+  const commitStatus = value['commitStatus']
+  if (value['schemaVersion'] !== 1 || value['producer'] !== 'trans_app') return false
+  if (commitStatus !== 'resolved' && commitStatus !== 'unavailable') return false
+  if (commit !== null && !(typeof commit === 'string' && FULL_COMMIT_SHA_PATTERN.test(commit))) return false
+  if (commitDate !== null && typeof commitDate !== 'string') return false
+  if (typeof value['generatedAt'] !== 'string') return false
+  if (commitStatus === 'resolved' && commit === null) return false
+  if (commitStatus === 'unavailable' && (commit !== null || commitDate !== null)) return false
+  if (!isRecord(value['environment']) || !isRecord(value['parameters'])) return false
+  return true
 }
 
-function hasProvenanceSignal(value: Record<string, unknown>): boolean {
-  return (
-    typeof value['commit'] === 'string' ||
-    typeof value['commitSha'] === 'string' ||
-    value['commitStatus'] === 'resolved' ||
-    value['commitStatus'] === 'unavailable' ||
-    typeof value['producedAt'] === 'string' ||
-    typeof value['generatedAt'] === 'string' ||
-    (isRecord(value['provenance']) &&
-      (typeof value['provenance']['commit'] === 'string' ||
-        typeof value['provenance']['commitSha'] === 'string' ||
-        typeof value['provenance']['generatedAt'] === 'string'))
+/** 识别统一溯源块：优先 trans_app 定稿 `provenance` 对象，其次带完整 commit 与日期的顶层字段。 */
+export function extractProvenance(document: Record<string, unknown>): Record<string, unknown> | null {
+  const candidate = document['provenance']
+  if (isRecord(candidate)) {
+    return isTransAppProvenance(candidate) ? candidate : null
+  }
+  const commit = document['commit']
+  const commitSha = document['commitSha']
+  const hasFullCommit =
+    (typeof commit === 'string' && FULL_COMMIT_SHA_PATTERN.test(commit)) ||
+    (typeof commitSha === 'string' && FULL_COMMIT_SHA_PATTERN.test(commitSha))
+  if (!hasFullCommit) return null
+  const hasDate = ['generatedAt', 'producedAt', 'commitDate', 'createdAt', 'date'].some(
+    (key) => typeof document[key] === 'string',
   )
+  return hasDate ? pickProvenanceKeys(document) : null
 }
 
 function pickProvenanceKeys(document: Record<string, unknown>): Record<string, unknown> {
