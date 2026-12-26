@@ -173,10 +173,15 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
 
   async setFileInput(selector: string, paths: string[]): Promise<boolean> {
     const connection = await this.connect()
-    // 先确认选择器命中，否则给不出「找不到输入框」与「塞文件失败」的区别。
-    const found = await this.evaluate(`document.querySelector(${JSON.stringify(selector)}) !== null`)
-    if (found !== true) return false
-    await connection.page.setInputFiles(selector, paths)
+    // 文件路径是浏览器所在平台（Windows）的路径。Playwright 的 setInputFiles 在
+    // WSL 侧先 stat 本地路径，再用同一路径发给浏览器，跨平台时行不通。这里直发
+    // DOM.setFileInputFiles，把浏览器路径原样交给 CDP。
+    const found = await connection.session.send('Runtime.evaluate', {
+      expression: `document.querySelector(${JSON.stringify(selector)})`,
+    })
+    const objectId = found.result.objectId
+    if (typeof objectId !== 'string') return false
+    await connection.session.send('DOM.setFileInputFiles', { objectId, files: paths })
     return true
   }
 

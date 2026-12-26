@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseSubmitAnswer } from './publish.js'
+import type { PublishConfig } from '../config/publish-config.js'
+import type { FormSnapshot } from '../page/upload-page.js'
+import { assertReadyToSubmit, parseSubmitAnswer } from './publish.js'
 
 /**
- * 投稿应答的解析口径。
+ * 投稿应答的解析口径与提交前核对。
  *
  * 判据：读不懂就是读不懂。返回 null 让调用方把「没有应答」与「应答读不懂」分开处理，
  * 不要猜一个默认 code 出来。
@@ -39,5 +41,66 @@ describe('parseSubmitAnswer', () => {
       code: 0,
       message: null,
     })
+  })
+})
+
+function sampleConfig(): PublishConfig {
+  return {
+    source: '/tmp/example.toml',
+    account: 'main',
+    videos: ['/tmp/video.mp4'],
+    cover: '/tmp/cover.png',
+    title: '大泼猴 第1章（测试稿件）',
+    partition: '知识',
+    declaration: '含AI生成内容',
+    tags: ['大泼猴', '西游', '成长'],
+    description: '第一段。\n\n第二段。',
+    visibility: 'self',
+    publishMode: 'now',
+    scheduleAt: null,
+  }
+}
+
+function sampleSnapshot(overrides: Partial<FormSnapshot> = {}): FormSnapshot {
+  return {
+    title: '大泼猴 第1章（测试稿件）',
+    description: '第一段。\n\n第二段。',
+    tags: ['大泼猴', '西游', '成长'],
+    partition: '知识',
+    partitionId: 1010,
+    declaration: '含AI生成内容',
+    visibility: 'self',
+    scheduledAt: null,
+    scheduleText: '',
+    coverUrl: 'https://example.invalid/cover.jpg',
+    videoFiles: ['video'],
+    submittedPartition: 21,
+    ...overrides,
+  }
+}
+
+describe('assertReadyToSubmit', () => {
+  it('全部字段一致时放行，标签顺序不影响判据', () => {
+    expect(() =>
+      assertReadyToSubmit(sampleSnapshot({ tags: ['成长', '大泼猴', '西游'] }), sampleConfig()),
+    ).not.toThrow()
+  })
+
+  it('可见范围不是配置值时拦下，不提交', () => {
+    expect(() => assertReadyToSubmit(sampleSnapshot({ visibility: 'public' }), sampleConfig())).toThrow(
+      /可见范围/,
+    )
+  })
+
+  it('标题、分区、创作声明、标签、简介不一致都拦下', () => {
+    expect(() => assertReadyToSubmit(sampleSnapshot({ title: '别的标题' }), sampleConfig())).toThrow(/标题/)
+    expect(() => assertReadyToSubmit(sampleSnapshot({ partition: '娱乐' }), sampleConfig())).toThrow(/分区/)
+    expect(() =>
+      assertReadyToSubmit(sampleSnapshot({ declaration: '内容无需标注' }), sampleConfig()),
+    ).toThrow(/创作声明/)
+    expect(() => assertReadyToSubmit(sampleSnapshot({ tags: ['大泼猴'] }), sampleConfig())).toThrow(/标签/)
+    expect(() => assertReadyToSubmit(sampleSnapshot({ description: '改过了' }), sampleConfig())).toThrow(
+      /简介/,
+    )
   })
 })

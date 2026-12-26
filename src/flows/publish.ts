@@ -9,7 +9,7 @@ import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
 import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
-import { configError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
+import { configError, fieldWriteError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
 import { UploadPage } from '../page/upload-page.js'
 import { requireLogin } from './login.js'
@@ -95,16 +95,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
     const page = await UploadPage.open(tab.channel)
     record.steps.push({ field: 'open-upload-page', seconds: secondsSince(openStarted) })
 
-    // 先核对分区与创作声明在页面选项内，再传视频。取值不合法时零副作用。
-    const partitions = await page.partitionOptions()
-    if (!partitions.includes(config.partition)) {
-      throw configError(`分区里没有「${config.partition}」。可选 ${partitions.join('、')}`)
-    }
-    const declarations = await page.declarationOptions()
-    if (!declarations.includes(config.declaration)) {
-      throw configError(`创作声明里没有「${config.declaration}」。可选 ${declarations.join('、')}`)
-    }
-
+    // 新版投稿页先选视频，表单与选项才挂载。先传视频，再核对选项，最后填表。
     const videoPath = config.videos[0]
     if (videoPath === undefined) {
       throw new OpsdeckError('CONFIG_INVALID', '投稿配置里没有视频。', 2)
@@ -116,6 +107,16 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
       files: [videoPath],
       seconds: uploaded.seconds,
       samples: thinSamples(uploaded.samples),
+    }
+
+    // 表单挂载后才能核对分区与创作声明；核对发生在填表与提交之前。
+    const partitions = await page.partitionOptions()
+    if (!partitions.includes(config.partition)) {
+      throw configError(`分区里没有「${config.partition}」。可选 ${partitions.join('、')}`)
+    }
+    const declarations = await page.declarationOptions()
+    if (!declarations.includes(config.declaration)) {
+      throw configError(`创作声明里没有「${config.declaration}」。可选 ${declarations.join('、')}`)
     }
 
     const fillStarted = Date.now()
@@ -146,7 +147,9 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
       onStep?.(timing)
     }
     record.fillSeconds = secondsSince(fillStarted)
-    record.stateBeforeSubmit = await page.snapshot()
+    const beforeSubmit = await page.snapshot()
+    record.stateBeforeSubmit = beforeSubmit
+    assertReadyToSubmit(beforeSubmit, config)
 
     record.submitCapture = await captureSubmit(tab.channel, page)
     record.submitResult = await page.waitSubmitResult()
@@ -253,6 +256,30 @@ export function parseSubmitAnswer(text: string): SubmitAnswer | null {
     bvid: typeof bvid === 'string' ? bvid : null,
     code: typeof payload['code'] === 'number' ? payload['code'] : -1,
     message: typeof payload['message'] === 'string' ? payload['message'] : null,
+  }
+}
+
+/** 提交前回读核对全部取值，尤其是可见范围；任何一项不一致都不提交。 */
+export function assertReadyToSubmit(state: FormSnapshot, config: PublishConfig): void {
+  if (state.title !== config.title) {
+    throw fieldWriteError(`提交前标题回读不一致：期望 ${JSON.stringify(config.title)}，实际 ${JSON.stringify(state.title)}`)
+  }
+  if (state.description.trim() !== config.description.trim()) {
+    throw fieldWriteError('提交前简介回读不一致。')
+  }
+  if (state.partition !== config.partition) {
+    throw fieldWriteError(`提交前分区回读不一致：期望 ${config.partition}，实际 ${state.partition ?? '空'}`)
+  }
+  if (state.declaration !== config.declaration) {
+    throw fieldWriteError(`提交前创作声明回读不一致：期望 ${config.declaration}，实际 ${state.declaration ?? '空'}`)
+  }
+  if (state.visibility !== config.visibility) {
+    throw fieldWriteError(`提交前可见范围回读不一致：期望 ${config.visibility}，实际 ${state.visibility ?? '空'}`)
+  }
+  const expectedTags = [...config.tags].sort().join('\u0000')
+  const actualTags = [...state.tags].sort().join('\u0000')
+  if (expectedTags !== actualTags) {
+    throw fieldWriteError(`提交前标签回读不一致：期望 ${config.tags.join(',')}，实际 ${state.tags.join(',')}`)
   }
 }
 

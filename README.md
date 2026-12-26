@@ -33,6 +33,7 @@ agent 调用命令面完成动作，人可以直接用命令或 TUI。
 | 编辑（简介、封面） | 可用 |
 | 评论（发、读、置顶、删除、回复） | 可用 |
 | 只读采集（作品、评论、账号） | 可用 |
+| 封面核验 | 需求已记录，待实现；当前由运营人员按 `docs/cover-verification.md` 人工核验 |
 | TUI | 可用 |
 
 实测记录与站点事实见 [docs/refs/bilibili/site-facts.md](docs/refs/bilibili/site-facts.md)。
@@ -122,6 +123,8 @@ WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连�
 - [写操作控制文件](docs/control-file.md)
 - [命令面](docs/cli.md)
 - [投稿配置](docs/publish-config.md)
+- [独立封面核验](docs/cover-verification.md)
+- [B 站投稿标准操作规程](docs/refs/bilibili/upload-sop.md)
 - [页面模型](docs/page-model.md)
 
 ## License
