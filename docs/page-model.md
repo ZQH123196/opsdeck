@@ -37,7 +37,7 @@
 | 创作声明 | `.statement-content li` | 组件 `selectedLabel` |
 | 分区面板 | `.select-controller` | 组件 `selected.name` |
 | 分区项 | `.drop-list-v2-item[title="<分区名>"]` | 同上 |
-| 可见范围 | `.vu-only-self .check-radio-v2-container` | 稿件记录 `isOnlySelf` |
+| 可见范围 | `.vu-only-self .check-radio-v2-container` | 选项内 `.check-radio-v2-box-checked` 选中态；读不到为 `null`，不回退 record |
 | 封面空位 | `.cover-empty` | 封面块背景图地址 |
 | 封面块 | `.cover-slot .cover-img` | 同上 |
 | 封面弹窗输入 | `.cover-editor input[type=file][accept*="image"]` | 弹窗关闭且封面地址变化 |
@@ -51,10 +51,11 @@
 
 1. 新版投稿页先显示上传入口，选定视频后表单组件才挂载。表单就绪判据是标题输入框与分区组件出现。
 2. 找 `$data` 同时含 `tid`、`title`、`custom_tags` 的组件，它持有表单。
-3. 找 `$data.record` 是数组且非空的组件，取最后一个元素，它是当前稿件记录。
-4. 分区与创作声明各有一个组件实例，从组件自己的状态读。
+3. 分区与创作声明各有一个组件实例，从组件自己的状态读。
+4. 可见范围只读 `.vu-only-self .check-radio-v2-container` 内选中态：对应选项里有 `.check-radio-v2-box-checked`。两个选项都读不到时返回 `null` 并让流程失败；`$data.record` 数组在投稿页可能是 `video-entrance` 的本地草稿队列，不用于可见范围判据。
+5. `$data.record` 的最后一个元素可作稿件记录兜底读 `videoFiles` 与 `submittedPartition`。编辑页上该数组可能仍是无关草稿，字段缺失时如实为 `null` 或空。
 
-稿件记录在编辑页是占位对象，字段可能不存在。读之前必须先判字段类型。
+读之前必须先判字段类型。
 
 ## 3. 评论区
 

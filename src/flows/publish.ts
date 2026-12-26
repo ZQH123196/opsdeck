@@ -163,6 +163,7 @@ export async function runPublish(config: PublishConfig, options: PublishOptions 
         '投递请求已发出但没拿到作品号。可能已经投递，先到创作中心核对，不要直接重投。',
       )
     }
+    assertPublishedVisibility(config, record.postCheck)
     record.ok = true
   } catch (error) {
     record.ok = false
@@ -256,6 +257,19 @@ export function parseSubmitAnswer(text: string): SubmitAnswer | null {
     bvid: typeof bvid === 'string' ? bvid : null,
     code: typeof payload['code'] === 'number' ? payload['code'] : -1,
     message: typeof payload['message'] === 'string' ? payload['message'] : null,
+  }
+}
+
+/** 自见投稿的投递后回读：作品列表必须读到且只自己可见，否则立即报需要人工。 */
+export function assertPublishedVisibility(config: PublishConfig, postCheck: ArchiveRow | null): void {
+  if (config.visibility !== 'self') return
+  if (postCheck === null) {
+    throw humanRequiredError('投递后作品列表没读到该作品，无法核对仅自己可见。立即到创作中心核对，不要重投。')
+  }
+  if (postCheck.onlySelf !== 1) {
+    throw humanRequiredError(
+      `作品 ${postCheck.bvid ?? '(无 BV 号)'} 投递后作品列表回读 onlySelf=${postCheck.onlySelf}，不是仅自己可见。立即到创作中心核对，不要重投。`,
+    )
   }
 }
 

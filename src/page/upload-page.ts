@@ -61,6 +61,10 @@ const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION
   const coverStyle = cover ? (cover.style.backgroundImage || '') : '';
   const coverMatch = coverStyle.match(/url\\("?([^")]+)"?\\)/);
   const schedule = document.querySelector('.time-container');
+  const isChecked = (label) => [...document.querySelectorAll('${VISIBILITY_CONTAINER}')].some(el =>
+    (el.innerText || '').trim().startsWith(label) && el.querySelector('.check-radio-v2-box-checked') !== null);
+  const domVisibility = isChecked(${JSON.stringify(VISIBILITY_LABELS.self)}) ? 'self'
+    : isChecked(${JSON.stringify(VISIBILITY_LABELS.public)}) ? 'public' : null;
   return {
     title: form.title || '',
     description: form.desc || '',
@@ -69,8 +73,7 @@ const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION
     partition: partitionVm && partitionVm.selected ? partitionVm.selected.name : null,
     partitionId: partitionVm ? (partitionVm.$props.value || null) : null,
     declaration: statementVm ? statementVm.selectedLabel || null : null,
-    visibility: record && typeof record.isOnlySelf === 'number'
-      ? (record.isOnlySelf ? 'self' : 'public') : null,
+    visibility: domVisibility,
     scheduledAt: form.dtime ? new Date(form.dtime * 1000).toISOString() : null,
     scheduleText: schedule ? schedule.innerText.replace(/\\s+/g, ' ').slice(0, 80) : '',
     coverUrl: coverMatch ? coverMatch[1] : null,

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { PublishConfig } from '../config/publish-config.js'
 import type { FormSnapshot } from '../page/upload-page.js'
-import { assertReadyToSubmit, parseSubmitAnswer } from './publish.js'
+import type { ArchiveRow } from '../read/archives.js'
+import { assertPublishedVisibility, assertReadyToSubmit, parseSubmitAnswer } from './publish.js'
 
 /**
  * 投稿应答的解析口径与提交前核对。
@@ -61,6 +62,23 @@ function sampleConfig(): PublishConfig {
   }
 }
 
+function sampleArchive(overrides: Partial<ArchiveRow> = {}): ArchiveRow {
+  return {
+    bvid: 'BV1xoSHz7Efc',
+    aid: 117838702452604,
+    title: '大泼猴 第1章（测试稿件）',
+    state: 0,
+    stateDesc: '开放浏览',
+    publishTime: 0,
+    scheduleTime: 0,
+    onlySelf: 1,
+    topicId: 21,
+    typeName: '',
+    view: 0,
+    ...overrides,
+  }
+}
+
 function sampleSnapshot(overrides: Partial<FormSnapshot> = {}): FormSnapshot {
   return {
     title: '大泼猴 第1章（测试稿件）',
@@ -102,5 +120,28 @@ describe('assertReadyToSubmit', () => {
     expect(() => assertReadyToSubmit(sampleSnapshot({ description: '改过了' }), sampleConfig())).toThrow(
       /简介/,
     )
+  })
+})
+
+describe('assertPublishedVisibility', () => {
+  it('自见投稿回读 onlySelf=1 放行', () => {
+    expect(() => assertPublishedVisibility(sampleConfig(), sampleArchive())).not.toThrow()
+  })
+
+  it('自见投稿回读 onlySelf=0 立即拦下', () => {
+    expect(() => assertPublishedVisibility(sampleConfig(), sampleArchive({ onlySelf: 0 }))).toThrow(
+      /不是仅自己可见/,
+    )
+  })
+
+  it('自见投稿回读缺失时按需要人工处理，不误报成功', () => {
+    expect(() => assertPublishedVisibility(sampleConfig(), null)).toThrow(/无法核对仅自己可见/)
+  })
+
+  it('公开投稿不套用自见判据，回读缺失也不误报', () => {
+    expect(() =>
+      assertPublishedVisibility({ ...sampleConfig(), visibility: 'public' }, sampleArchive({ onlySelf: 0 })),
+    ).not.toThrow()
+    expect(() => assertPublishedVisibility({ ...sampleConfig(), visibility: 'public' }, null)).not.toThrow()
   })
 })

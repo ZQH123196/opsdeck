@@ -78,3 +78,4 @@
 7. 作品列表接口返回的 `is_only_self = 1` 可作为「仅自己可见」生效的判据。
 8. 提交接口请求体带 `is_only_self` 字段；本次 `visibility = "self"` 时提交体为 `is_only_self = 1`。
 9. Playwright 的 `page.setInputFiles` 在 WSL 侧会按 Linux 文件系统检查并传递路径，无法直接驱动 Windows Chrome；文件输入需要走 CDP `DOM.setFileInputFiles` 并传 Windows 路径。
+10. 2026-12-26 复测：可见范围在 `.vu-only-self .check-radio-v2-container` 内渲染。选中项含 `.check-radio-v2-box-checked`，未选中项没有。页面 `$data.record` 数组可能被 `video-entrance` 本地草稿占用，不作为当前表单可见范围的判据。
