@@ -343,14 +343,7 @@ export class CommentBox {
         `站点拒绝评论：code=${String(code)} message=${String(answer['message'])}`,
       )
     }
-    const data = (answer['data'] ?? {}) as Record<string, unknown>
-    return {
-      ok: true,
-      text,
-      rpid: typeof data['rpid'] === 'number' ? data['rpid'] : null,
-      toast: typeof data['success_toast'] === 'string' ? data['success_toast'] : null,
-      needCaptcha: data['need_captcha'] === true,
-    }
+    return this.toPostedComment(answer, text)
   }
 
 

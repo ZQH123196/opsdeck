@@ -83,14 +83,14 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
   try {
     await box.open(bvid)
     await box.scrollToList()
-    record.before = await box.listTexts()
+    record.before = await box.allTexts()
     if (!record.before.some((row) => row.includes(match))) {
       throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', `列表里没有正文含「${match}」的评论。`)
     }
     record.posted = await box.reply(match, text)
     await box.open(bvid)
     await box.scrollToList()
-    record.after = await box.listTexts()
+    record.after = await box.allTexts()
     record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
     if (!record.appeared) {
       throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')

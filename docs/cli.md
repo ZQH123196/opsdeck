@@ -94,6 +94,8 @@ opsdeck comment <bvid> [--text <正文>] [--read]
 
 `--text` 会先过公开文字策略：只谈作品，不谈账号自己。命中禁用词退 2，不打开浏览器。见 `docs/content-policy.md`。
 
+`--text` 遇到站点要求验证码时退 2：评论没有真正发出。
+
 ### 2.7 `reply`
 
 在指定评论下回复。回复对象按正文片段匹配。
