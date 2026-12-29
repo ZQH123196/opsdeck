@@ -2,8 +2,7 @@
 
 import type { Command } from 'commander'
 
-import { ensureChrome } from '../../console/chrome.js'
-import { closeTab, openTab } from '../../console/tabs.js'
+import { withAccountTab } from '../../console/tabs.js'
 import { OpsdeckError } from '../../errors.js'
 import { SITE_HOME_URL } from '../../page/site.js'
 import { readAccountOn } from '../../read/account.js'
@@ -11,9 +10,10 @@ import { readArchives } from '../../read/archives.js'
 import { readComments } from '../../read/comments.js'
 import { probeVideo, readVideo } from '../../read/video.js'
 import { formatCount, formatDuration, formatEpochSeconds } from '../../util/time.js'
+import type { ConsoleChannel } from '../../console/ports.js'
 import { DEFAULT_ACCOUNT, parseBvid, parseCount, type GlobalOptions } from '../options.js'
 import { formatFields, formatTable, printJson, printLine } from '../output.js'
-import { sleep } from '../../util/poll.js'
+import { pollUntil } from '../../util/poll.js'
 
 export function registerReadCommands(program: Command): void {
   program
@@ -23,7 +23,7 @@ export function registerReadCommands(program: Command): void {
     .action(async (bvid: string, _options: unknown, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
-      await withTab(account, async (channel) => {
+      await withReadTab(account, async (channel) => {
         const video = await readVideo(channel, parseBvid(bvid))
         if (global.json) {
           printJson(video)
@@ -57,7 +57,7 @@ export function registerReadCommands(program: Command): void {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
       const limit = parseCount(options.limit, '--limit')
-      await withTab(account, async (channel) => {
+      await withReadTab(account, async (channel) => {
         parseBvid(bvid)
         const rows = await readComments(channel, bvid, limit)
         if (global.json) {
@@ -91,7 +91,7 @@ export function registerReadCommands(program: Command): void {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
       const recent = parseCount(options.recent, '--recent')
-      await withTab(account, async (channel) => {
+      await withReadTab(account, async (channel) => {
         const summary = await readAccountOn(channel, account)
         const archives = (await readArchives(channel)).slice(0, recent)
         if (global.json) {
@@ -135,36 +135,31 @@ export function registerReadCommands(program: Command): void {
       const account = global.account ?? DEFAULT_ACCOUNT
       const timeoutMs = parseCount(options.timeout, '--timeout') * 1_000
       const intervalMs = parseCount(options.interval, '--interval') * 1_000
-      await withTab(account, async (channel) => {
-        const deadline = Date.now() + timeoutMs
-        while (Date.now() < deadline) {
-          const probe = await probeVideo(channel, bvid)
-          if (probe.ok && probe.detail !== null) {
-            if (global.json) {
-              printJson(probe.detail)
-              return
+      await withReadTab(account, async (channel) => {
+        const outcome = await pollUntil({
+          timeoutMs,
+          intervalMs,
+          check: async () => {
+            const probe = await probeVideo(channel, bvid)
+            if (probe.ok && probe.detail !== null) return probe.detail
+            if (global.json !== true) {
+              printLine(`尚未可访问：code=${probe.code}，${intervalMs / 1_000} 秒后再试`)
             }
-            printLine(`可访问：${probe.detail.title}，播放 ${formatCount(probe.detail.stat.view)}`)
-            return
-          }
-          if (global.json !== true) {
-            printLine(`尚未可访问：code=${probe.code}，${intervalMs / 1_000} 秒后再试`)
-          }
-          await sleep(intervalMs)
+            return undefined
+          },
+        })
+        if (outcome.status === 'timeout') {
+          throw new OpsdeckError('HUMAN_REQUIRED', '等待超时，仍需人工查看。', 2)
         }
-        throw new OpsdeckError('HUMAN_REQUIRED', '等待超时，仍需人工查看。', 2)
+        if (global.json) {
+          printJson(outcome.value)
+          return
+        }
+        printLine(`可访问：${outcome.value.title}，播放 ${formatCount(outcome.value.stat.view)}`)
       })
     })
 }
 
-async function withTab(account: string, work: (channel: Awaited<ReturnType<typeof openTab>>['channel']) => Promise<void>): Promise<void> {
-  const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, SITE_HOME_URL)
-  try {
-    await tab.channel.waitReady(30_000)
-    await work(tab.channel)
-  } finally {
-    tab.channel.close()
-    await closeTab(handle.debugBase, tab.targetId)
-  }
+async function withReadTab(account: string, work: (channel: ConsoleChannel) => Promise<void>): Promise<void> {
+  await withAccountTab(account, SITE_HOME_URL, work, { waitReadyMs: 30_000 })
 }

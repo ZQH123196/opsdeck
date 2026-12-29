@@ -12,7 +12,7 @@ import { minimizeWindow, openExistingPage, openTab, restoreWindow } from '../con
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { COOKIE_PROBE_URL, NAV_ENDPOINT, SESSION_COOKIE_NAMES, SITE_HOME_URL, SITE_LOGIN_URL } from '../page/site.js'
 import { isBilibiliOrigin, readJsonInPage, readPageOrigin, waitForBilibiliPage } from '../read/read-json.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil, sleep } from '../util/poll.js'
 
 export interface LoginState {
   loggedIn: boolean
@@ -111,16 +111,26 @@ async function waitForLogin(
   tab: Awaited<ReturnType<typeof openExistingPage>>,
   timeoutMs: number,
 ): Promise<LoginState> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    await sleep(2_000)
-    if (!(await hasLoginCookies(channel))) continue
-    // cookie 出现不等于有效：等 1 秒再问接口。
-    await sleep(1_000)
-    const probe = await readLoginState(channel)
-    if (probe.loggedIn) return probe
-    await tab.channel.navigate(SITE_LOGIN_URL)
-  }
+  let waited = false
+  const outcome = await pollUntil({
+    timeoutMs,
+    intervalMs: 2_000,
+    check: async () => {
+      // 原逻辑每轮先等 2 秒再查 cookie；首轮由这里补上，后续轮由轮询间隔等待。
+      if (!waited) {
+        waited = true
+        await sleep(2_000)
+      }
+      if (!(await hasLoginCookies(channel))) return undefined
+      // cookie 出现不等于有效：等 1 秒再问接口。
+      await sleep(1_000)
+      const probe = await readLoginState(channel)
+      if (probe.loggedIn) return probe
+      await tab.channel.navigate(SITE_LOGIN_URL)
+      return undefined
+    },
+  })
+  if (outcome.status === 'matched') return outcome.value
   throw new OpsdeckError('LOGIN_TIMEOUT', '等待登录超时。人没有在窗口里完成扫码。', 2)
 }
 

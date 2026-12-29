@@ -5,20 +5,15 @@
  * 不重新加载就看不到真实结果。
  */
 
-import { ensureChrome, readChromeVersion } from '../console/chrome.js'
-import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
-import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { isOpsdeckError, OpsdeckError } from '../errors.js'
+import { OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
-import { SITE_HOME_URL } from '../page/site.js'
 import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
-import { writeRunRecord } from '../state/run-record.js'
-import { beijingNowIso } from '../util/time.js'
-import { sleep } from '../util/poll.js'
+
+import { runWriteFlow, type WriteFlowDeps } from './write-flow.js'
 
 export interface CommentRecord extends RunRecord {
   bvid: string
@@ -68,10 +63,22 @@ export interface CommentOptions {
   pinMatch?: string
   deleteMatch?: string
   keepPage?: boolean
+  /** 仅供测试注入。 */
+  deps?: WriteFlowDeps | undefined
 }
 
 export async function runComment(options: CommentOptions): Promise<CommentRecord> {
-  const { bvid, account = DEFAULT_ACCOUNT, text, readOnly = false, pin = false, pinMatch, deleteMatch, keepPage = false } = options
+  const {
+    bvid,
+    account = DEFAULT_ACCOUNT,
+    text,
+    readOnly = false,
+    pin = false,
+    pinMatch,
+    deleteMatch,
+    keepPage = false,
+    deps,
+  } = options
   if (!readOnly && deleteMatch === undefined && pinMatch === undefined && (text === undefined || text.trim() === '')) {
     throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
   }
@@ -79,118 +86,86 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
     assertPublicTextAllowed(text)
   }
 
-  const startedAtMilliseconds = Date.now()
-  const startedAt = beijingNowIso(startedAtMilliseconds)
-  await requireLogin(account)
-  const handle = await ensureChrome(account, SITE_HOME_URL)
-  const chromeVersion = await readChromeVersion(handle.debugBase)
-  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('comment'))
-  const record: CommentRecord = {
+  return await runWriteFlow<CommentRecord>({
     kind: 'comment',
-    startedAt,
-    finishedAt: startedAt,
-    seconds: 0,
-    ok: false,
-    bvid,
-    before: [],
-    beforeCount: null,
-    posted: null,
-    pinned: null,
-    deleted: null,
-    after: [],
-    afterCount: null,
-    runDir: null,
-  }
-  const box = new CommentBox(tab.channel)
-
-  try {
-    await box.open(bvid)
-    await box.scrollToList()
-    record.before = await box.listTexts()
-    record.beforeCount = await box.count()
-
-    if (pinMatch !== undefined && (text === undefined || text.trim() === '')) {
-      await box.pin(pinMatch)
-      record.pinned = pinMatch
+    account,
+    keepPage,
+    deps,
+    createRecord: (startedAt) => ({
+      kind: 'comment',
+      startedAt,
+      finishedAt: startedAt,
+      seconds: 0,
+      ok: false,
+      bvid,
+      before: [],
+      beforeCount: null,
+      posted: null,
+      pinned: null,
+      deleted: null,
+      after: [],
+      afterCount: null,
+      runDir: null,
+    }),
+    control: (chromeVersion) =>
+      commentControlInput(
+        {
+          bvid,
+          account,
+          ...(text === undefined ? {} : { text }),
+          readOnly,
+          pin,
+          ...(pinMatch === undefined ? {} : { pinMatch }),
+          ...(deleteMatch === undefined ? {} : { deleteMatch }),
+        },
+        chromeVersion,
+      ),
+    run: async ({ channel, record }) => {
+      const box = new CommentBox(channel)
       await box.open(bvid)
       await box.scrollToList()
-      record.after = await box.listTexts()
-      record.afterCount = await box.count()
-      record.ok = true
-      return record
-    }
+      record.before = await box.listTexts()
+      record.beforeCount = await box.count()
 
-    if (deleteMatch !== undefined) {
-      const result = await box.delete(deleteMatch)
-      record.deleted = result.deleted
-      record.after = await box.listTexts()
-      record.afterCount = await box.count()
-      record.ok = true
-      return record
-    }
-
-    if (readOnly) {
-      record.after = record.before
-      record.afterCount = record.beforeCount
-      record.ok = true
-      return record
-    }
-
-    if (text === undefined) {
-      throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
-    }
-    record.posted = await box.post(text)
-    if (pin) {
-      await box.open(bvid)
-      await box.scrollToList()
-      const marker = firstLineOf(text)
-      await box.pin(marker)
-      record.pinned = marker
-    }
-    await box.open(bvid)
-    await box.scrollToList()
-    record.after = await box.listTexts()
-    record.afterCount = await box.count()
-    record.ok = true
-  } catch (error) {
-    record.ok = false
-    record.error = error instanceof Error ? error.message : String(error)
-    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
-    throw error
-  } finally {
-    const finishedAtMilliseconds = Date.now()
-    record.finishedAt = beijingNowIso(finishedAtMilliseconds)
-    record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
-    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
-    try {
-      record.runDir = writeRunRecord(record, {
-        control: commentControlInput(
-          {
-            bvid,
-            account,
-            ...(text === undefined ? {} : { text }),
-            readOnly,
-            pin,
-            ...(pinMatch === undefined ? {} : { pinMatch }),
-            ...(deleteMatch === undefined ? {} : { deleteMatch }),
-          },
-          chromeVersion,
-        ),
-      })
-    } catch (error) {
-      record.runDir = null
-      record.runDirError = error instanceof Error ? error.message : String(error)
-    }
-    if (keepPage) {
-      tab.channel.close()
-    } else {
-      try {
-        await tab.close()
-      } catch {
-        // 标签页关不掉不影响结果。
+      if (pinMatch !== undefined && (text === undefined || text.trim() === '')) {
+        await box.pin(pinMatch)
+        record.pinned = pinMatch
+        await box.open(bvid)
+        await box.scrollToList()
+        record.after = await box.listTexts()
+        record.afterCount = await box.count()
+        return
       }
-    }
-    await sleep(0)
-  }
-  return record
+
+      if (deleteMatch !== undefined) {
+        const result = await box.delete(deleteMatch)
+        record.deleted = result.deleted
+        record.after = await box.listTexts()
+        record.afterCount = await box.count()
+        return
+      }
+
+      if (readOnly) {
+        record.after = record.before
+        record.afterCount = record.beforeCount
+        return
+      }
+
+      if (text === undefined) {
+        throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
+      }
+      record.posted = await box.post(text)
+      if (pin) {
+        await box.open(bvid)
+        await box.scrollToList()
+        const marker = firstLineOf(text)
+        await box.pin(marker)
+        record.pinned = marker
+      }
+      await box.open(bvid)
+      await box.scrollToList()
+      record.after = await box.listTexts()
+      record.afterCount = await box.count()
+    },
+  })
 }

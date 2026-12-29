@@ -12,14 +12,15 @@
  */
 
 import { join } from 'node:path'
+import { ensureChrome } from './chrome.js'
 import { mcpEnabled, stateRoot } from '../config/paths.js'
 import { OpsdeckError } from '../errors.js'
 import { beijingNowText } from '../util/time.js'
-import { sleep } from '../util/poll.js'
 import { requestJson } from '../util/http.js'
 
-import { createEmbeddedMcp, type EmbeddedMcp } from './mcp-embed.js'
-import { createPlaywrightChannel } from './playwright-channel.js'
+import type { EmbeddedMcp } from './mcp-embed.js'
+import { browserWebSocketUrl, sendBrowserCommand } from './browser-cdp.js'
+import { createPlaywrightChannel, type PlaywrightBackedChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
 
 export interface PageTarget {
@@ -63,69 +64,8 @@ export async function listPages(debugBase: string): Promise<PageTarget[]> {
   return targets.filter((target) => target.type === 'page')
 }
 
-interface BrowserVersion {
-  webSocketDebuggerUrl?: string
-}
-
-/** 浏览器级调试端点地址。开页、关页、改窗口状态要用它，不能用页面级地址。 */
-async function browserWebSocketUrl(debugBase: string): Promise<string> {
-  const info = await requestJson<BrowserVersion>(`${debugBase}/json/version`, { timeoutMs: 10_000 })
-  const url = info.webSocketDebuggerUrl
-  if (!url) {
-    throw new OpsdeckError('CDP_UNREACHABLE', '调试端口没有给出浏览器级连接地址。')
-  }
-  return url
-}
-
-/**
- * 在浏览器级端点上发一条命令。
- *
- * 只用于开页、关页、改窗口状态：这些命令不落在页面里，页面对象管不到。
- * 连接用完即关：它们是一次性动作，不值得占一条常驻连接。
- */
-async function sendBrowserCommand(
-  debugBase: string,
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs = 15_000,
-): Promise<Record<string, unknown>> {
-  const url = await browserWebSocketUrl(debugBase)
-  const socket = new WebSocket(url)
-  try {
-    return await new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new OpsdeckError('CDP_UNREACHABLE', `浏览器命令超时：${method}`))
-      }, timeoutMs)
-      socket.addEventListener('open', () => {
-        socket.send(JSON.stringify({ id: 1, method, params }))
-      })
-      socket.addEventListener('message', (event) => {
-        const text = typeof event.data === 'string' ? event.data : String(event.data)
-        const frame = JSON.parse(text) as Record<string, unknown>
-        if (typeof frame['id'] !== 'number') return
-        clearTimeout(timer)
-        const error = frame['error']
-        if (error !== undefined) {
-          reject(
-            new OpsdeckError('CDP_UNREACHABLE', `浏览器命令失败：${method}（${JSON.stringify(error)}）`),
-          )
-          return
-        }
-        const result = frame['result']
-        resolve(typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {})
-      })
-      socket.addEventListener('error', () => {
-        clearTimeout(timer)
-        reject(new OpsdeckError('CDP_UNREACHABLE', `浏览器命令连接失败：${method}`))
-      })
-    })
-  } finally {
-    socket.close()
-  }
-}
-
 /** 把某个标签页包成通道。标签页不存在时抛错。 */
-async function openTabChannel(debugBase: string, targetId: string): Promise<ConsoleChannel> {
+async function openTabChannel(debugBase: string, targetId: string): Promise<PlaywrightBackedChannel> {
   const pages = await listPages(debugBase)
   if (!pages.some((page) => page.id === targetId)) {
     throw new OpsdeckError('CDP_UNREACHABLE', `标签页不存在：${targetId}`)
@@ -170,18 +110,20 @@ export async function openTab(
 async function finishTab(
   debugBase: string,
   targetId: string,
-  channel: ConsoleChannel,
+  channel: PlaywrightBackedChannel,
   options: OpenTabOptions,
 ): Promise<Tab> {
-  const mcp =
-    options.mcpLogDir === undefined
-      ? undefined
-      : await createEmbeddedMcp({
-          // 用这条通道自己的上下文：同一条连接、同一个页面。
-          contextProvider: async () => await channel.context(),
-          callLogPath: join(options.mcpLogDir, 'calls.jsonl'),
-          outputDir: options.mcpLogDir,
-        })
+  let mcp: EmbeddedMcp | undefined
+  if (options.mcpLogDir !== undefined) {
+    // 只有显式给出目录才加载内嵌 MCP：默认关闭时不加载任何 MCP 工具定义。
+    const { createEmbeddedMcp } = await import('./mcp-embed.js')
+    mcp = await createEmbeddedMcp({
+      // 用这条通道自己的上下文：同一条连接、同一个页面。
+      contextProvider: async () => await channel.context(),
+      callLogPath: join(options.mcpLogDir, 'calls.jsonl'),
+      outputDir: options.mcpLogDir,
+    })
+  }
   return {
     channel,
     targetId,
@@ -210,6 +152,34 @@ export async function openExistingPage(debugBase: string, homeUrl: string): Prom
     close: async () => {
       channel.close()
     },
+  }
+}
+
+export interface AccountTabOptions {
+  /** 开页后等待文档就绪的上限。不给就不等。 */
+  readonly waitReadyMs?: number
+}
+
+/**
+ * 给某个账号开一个标签页做只读采集，收尾统一走 `tab.close()`。
+ *
+ * 判据：只读分支不另写一套开页与关页模板，收尾只有一条路。
+ */
+export async function withAccountTab<T>(
+  account: string,
+  url: string,
+  work: (channel: ConsoleChannel) => Promise<T>,
+  options: AccountTabOptions = {},
+): Promise<T> {
+  const handle = await ensureChrome(account, url)
+  const tab = await openTab(handle.debugBase, url)
+  try {
+    if (options.waitReadyMs !== undefined) {
+      await tab.channel.waitReady(options.waitReadyMs)
+    }
+    return await work(tab.channel)
+  } finally {
+    await tab.close()
   }
 }
 

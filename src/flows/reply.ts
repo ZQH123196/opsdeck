@@ -4,19 +4,15 @@
  * 回复挂在被回复的评论下面，不新增顶层条目，所以核对要看同一条评论的正文。
  */
 
-import { ensureChrome, readChromeVersion } from '../console/chrome.js'
-import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
-import { requireLogin } from './login.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { isOpsdeckError, OpsdeckError } from '../errors.js'
+import { OpsdeckError } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
-import { SITE_HOME_URL } from '../page/site.js'
 import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
-import { writeRunRecord } from '../state/run-record.js'
-import { beijingNowIso } from '../util/time.js'
+
+import { runWriteFlow, type WriteFlowDeps } from './write-flow.js'
 
 export interface ReplyRecord extends RunRecord {
   bvid: string
@@ -50,79 +46,52 @@ export interface ReplyOptions {
   text: string
   account?: string
   keepPage?: boolean
+  /** 仅供测试注入。 */
+  deps?: WriteFlowDeps | undefined
 }
 
 export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
-  const { bvid, match, text, account = DEFAULT_ACCOUNT, keepPage = false } = options
+  const { bvid, match, text, account = DEFAULT_ACCOUNT, keepPage = false, deps } = options
   if (text.trim() === '') {
     throw new OpsdeckError('CONFIG_INVALID', '回复内容不能为空。', 2)
   }
   assertPublicTextAllowed(text)
-  const startedAtMilliseconds = Date.now()
-  const startedAt = beijingNowIso(startedAtMilliseconds)
-  await requireLogin(account)
-  const handle = await ensureChrome(account, SITE_HOME_URL)
-  const chromeVersion = await readChromeVersion(handle.debugBase)
-  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('reply'))
-  const record: ReplyRecord = {
+  return await runWriteFlow<ReplyRecord>({
     kind: 'reply',
-    startedAt,
-    finishedAt: startedAt,
-    seconds: 0,
-    ok: false,
-    bvid,
-    match,
-    before: [],
-    posted: null,
-    after: [],
-    appeared: false,
-    runDir: null,
-  }
-  const box = new CommentBox(tab.channel)
-
-  try {
-    await box.open(bvid)
-    await box.scrollToList()
-    record.before = await box.allTexts()
-    if (!record.before.some((row) => row.includes(match))) {
-      throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', `列表里没有正文含「${match}」的评论。`)
-    }
-    record.posted = await box.reply(match, text)
-    await box.open(bvid)
-    await box.scrollToList()
-    record.after = await box.allTexts()
-    record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
-    if (!record.appeared) {
-      throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')
-    }
-    record.ok = true
-  } catch (error) {
-    record.ok = false
-    record.error = error instanceof Error ? error.message : String(error)
-    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
-    throw error
-  } finally {
-    const finishedAtMilliseconds = Date.now()
-    record.finishedAt = beijingNowIso(finishedAtMilliseconds)
-    record.seconds = Math.round((finishedAtMilliseconds - startedAtMilliseconds) / 10) / 100
-    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
-    try {
-      record.runDir = writeRunRecord(record, {
-        control: replyControlInput({ bvid, account, match, text }, chromeVersion),
-      })
-    } catch (error) {
-      record.runDir = null
-      record.runDirError = error instanceof Error ? error.message : String(error)
-    }
-    if (keepPage) {
-      tab.channel.close()
-    } else {
-      try {
-        await tab.close()
-      } catch {
-        // 标签页关不掉不影响结果。
+    account,
+    keepPage,
+    deps,
+    createRecord: (startedAt) => ({
+      kind: 'reply',
+      startedAt,
+      finishedAt: startedAt,
+      seconds: 0,
+      ok: false,
+      bvid,
+      match,
+      before: [],
+      posted: null,
+      after: [],
+      appeared: false,
+      runDir: null,
+    }),
+    control: (chromeVersion) => replyControlInput({ bvid, account, match, text }, chromeVersion),
+    run: async ({ channel, record }) => {
+      const box = new CommentBox(channel)
+      await box.open(bvid)
+      await box.scrollToList()
+      record.before = await box.allTexts()
+      if (!record.before.some((row) => row.includes(match))) {
+        throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', `列表里没有正文含「${match}」的评论。`)
       }
-    }
-  }
-  return record
+      record.posted = await box.reply(match, text)
+      await box.open(bvid)
+      await box.scrollToList()
+      record.after = await box.allTexts()
+      record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
+      if (!record.appeared) {
+        throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')
+      }
+    },
+  })
 }

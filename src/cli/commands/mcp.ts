@@ -5,7 +5,6 @@ import type { Command } from 'commander'
 import { join } from 'node:path'
 
 import { stateRoot } from '../../config/paths.js'
-import { serveMcp } from '../../flows/serve-mcp.js'
 import { beijingNowText } from '../../util/time.js'
 import type { GlobalOptions } from '../options.js'
 
@@ -21,6 +20,7 @@ export function registerMcpCommand(program: Command): void {
         options.workDir ?? join(stateRoot(), 'mcp', 'serve', beijingNowText().replaceAll(':', ''))
       // stdout 只走 MCP 协议。这句提示必须走 stderr，否则会把协议流冲坏。
       process.stderr.write(`[opsdeck] MCP 已就绪，账号 ${account}，记录落 ${workDir}\n`)
+      const { serveMcp } = await import('../../flows/serve-mcp.js')
       const served = await serveMcp({ account, workDir })
       const shutdown = async (): Promise<void> => {
         await served.close()

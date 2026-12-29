@@ -4,8 +4,7 @@
  * 导航接口给 UID、昵称、等级、硬币；关系统计接口给关注与粉丝。
  */
 
-import { ensureChrome } from '../console/chrome.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { withAccountTab } from '../console/tabs.js'
 import { loginRequiredError, OpsdeckError } from '../errors.js'
 import { NAV_ENDPOINT, SITE_HOME_URL } from '../page/site.js'
 
@@ -39,15 +38,9 @@ interface RelationPayload {
 }
 
 export async function readAccount(account: string): Promise<AccountSummary> {
-  const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, SITE_HOME_URL)
-  try {
-    await tab.channel.waitReady(30_000)
-    return await readAccountOn(tab.channel, account)
-  } finally {
-    tab.channel.close()
-    await closeTab(handle.debugBase, tab.targetId)
-  }
+  return await withAccountTab(account, SITE_HOME_URL, async (channel) => await readAccountOn(channel, account), {
+    waitReadyMs: 30_000,
+  })
 }
 
 /** 在已有标签页上读账号信息。命令里要复用一个标签页时用这个。 */

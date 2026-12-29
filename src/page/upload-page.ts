@@ -11,24 +11,29 @@
 
 import type { ConsoleChannel } from '../console/ports.js'
 import { fieldWriteError, OpsdeckError, pageNotReadyError } from '../errors.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil, sleep } from '../util/poll.js'
 
 import {
-  CREATION_DECLARATION_ITEMS,
+  COVER_DIALOG,
   COVER_EMPTY,
   COVER_IMAGE,
   COVER_INPUT,
+  CREATION_DECLARATION_ITEMS,
   DESCRIPTION_EDITOR,
-  PARTITION_ITEMS,
   PARTITION_CONTROLLER,
+  PARTITION_DROPDOWN,
+  PARTITION_HUMAN_TYPE,
+  PARTITION_ITEMS,
   SCHEDULE_SECTION,
   SCHEDULE_SWITCH,
+  STATEMENT_SELECT,
   SUBMIT_BUTTON,
   TAG_CHIPS,
   TAG_INPUT,
   TITLE_INPUT,
   UPLOAD_PAGE_URL,
   VIDEO_FILE_INPUT,
+  VISIBILITY_CHECKED,
   VISIBILITY_CONTAINER,
   VISIBILITY_LABELS,
 } from './selectors.js'
@@ -46,29 +51,29 @@ const JS_FIND_RECORD = `
 `
 
 const JS_FIND_PARTITION = `
-  const partitionEl = document.querySelector('.video-human-type');
+  const partitionEl = document.querySelector('${PARTITION_HUMAN_TYPE}');
   const partitionVm = partitionEl && partitionEl.__vue__;
 `
 
 const JS_FIND_STATEMENT = `
-  const statementEl = document.querySelector('.statement-content .bcc-select');
+  const statementEl = document.querySelector('${STATEMENT_SELECT}');
   const statementVm = statementEl && statementEl.__vue__;
 `
 
 const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION}${JS_FIND_STATEMENT}
   if (!form) return null;
-  const cover = document.querySelector('.cover-slot .cover-img');
+  const cover = document.querySelector('${COVER_IMAGE}');
   const coverStyle = cover ? (cover.style.backgroundImage || '') : '';
   const coverMatch = coverStyle.match(/url\\("?([^")]+)"?\\)/);
-  const schedule = document.querySelector('.time-container');
+  const schedule = document.querySelector('${SCHEDULE_SECTION}');
   const isChecked = (label) => [...document.querySelectorAll('${VISIBILITY_CONTAINER}')].some(el =>
-    (el.innerText || '').trim().startsWith(label) && el.querySelector('.check-radio-v2-box-checked') !== null);
+    (el.innerText || '').trim().startsWith(label) && el.querySelector('${VISIBILITY_CHECKED}') !== null);
   const domVisibility = isChecked(${JSON.stringify(VISIBILITY_LABELS.self)}) ? 'self'
     : isChecked(${JSON.stringify(VISIBILITY_LABELS.public)}) ? 'public' : null;
   return {
     title: form.title || '',
     description: form.desc || '',
-    tags: [...document.querySelectorAll('.label-item-v2-container')]
+    tags: [...document.querySelectorAll('${TAG_CHIPS}')]
       .map(chip => (chip.innerText || '').trim()).filter(Boolean),
     partition: partitionVm && partitionVm.selected ? partitionVm.selected.name : null,
     partitionId: partitionVm ? (partitionVm.$props.value || null) : null,
@@ -113,13 +118,13 @@ const JS_TAG_INPUT_VM = `
 `
 
 const JS_OPEN_PARTITION_PANEL = `(() => {
-  const vm = document.querySelector('.select-container');
+  const vm = document.querySelector('${PARTITION_DROPDOWN}');
   if (!vm || !vm.__vue__) return null;
   return Boolean(vm.__vue__.$data.dropComp);
 })()`
 
 const JS_COVER_EDITOR_OPEN = `(() => {
-  const el = document.querySelector('.cover-editor');
+  const el = document.querySelector('${COVER_DIALOG}');
   return Boolean(el && el.getBoundingClientRect().height > 0);
 })()`
 
@@ -164,7 +169,7 @@ export interface SubmitResult {
 }
 
 export class UploadPage {
-  readonly channel: ConsoleChannel
+  private readonly channel: ConsoleChannel
 
   constructor(channel: ConsoleChannel) {
     this.channel = channel
@@ -263,7 +268,7 @@ export class UploadPage {
     }
   }
 
-  async addTag(tag: string): Promise<void> {
+  private async addTag(tag: string): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const state = await this.snapshot()
       if (state.tags.includes(tag)) return
@@ -293,7 +298,7 @@ export class UploadPage {
   }
 
   /** 删掉配置里没有的标签。按名字删，不按位置。 */
-  async dropTags(keep: string[]): Promise<void> {
+  private async dropTags(keep: string[]): Promise<void> {
     const wanted = new Set(keep)
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const state = await this.snapshot()
@@ -354,7 +359,7 @@ export class UploadPage {
   }
 
   /** 打开分区面板。已经打开就不重复点。 */
-  async openPartitionPanel(): Promise<void> {
+  private async openPartitionPanel(): Promise<void> {
     const opened = await this.channel.evaluate(JS_OPEN_PARTITION_PANEL)
     if (opened === null || opened === undefined) {
       throw fieldWriteError('找不到分区选择器。')
@@ -417,7 +422,7 @@ export class UploadPage {
 
   // ---------- 封面 ----------
 
-  async coverEditorOpen(): Promise<boolean> {
+  private async coverEditorOpen(): Promise<boolean> {
     return (await this.channel.evaluate(JS_COVER_EDITOR_OPEN)) === true
   }
 
@@ -486,9 +491,11 @@ export class UploadPage {
    * 站点按钮的类名不统一，只看自身会漏。
    */
   private async clickDialogButton(label: string, timeoutMs = 15_000): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const clicked = await this.channel.evaluate(`(() => {
+    const outcome = await pollUntil({
+      timeoutMs,
+      intervalMs: 500,
+      check: async () => {
+        const clicked = await this.channel.evaluate(`(() => {
   const target = ${JSON.stringify(label)};
   for (const el of document.querySelectorAll('*')) {
     if ((el.innerText || '').trim() !== target) continue;
@@ -501,16 +508,16 @@ export class UploadPage {
   }
   return false;
 })()`)
-      if (clicked === true) return true
-      await sleep(500)
-    }
-    return false
+        return clicked === true ? true : undefined
+      },
+    })
+    return outcome.status === 'matched'
   }
 
   // ---------- 定时发布 ----------
 
   /** 定时开关当前是否打开。读不到开关就报错，不猜。 */
-  async scheduleSwitchActive(): Promise<boolean> {
+  private async scheduleSwitchActive(): Promise<boolean> {
     const active = await this.channel.evaluate(`(() => {
   const el = document.querySelector(${JSON.stringify(SCHEDULE_SWITCH)});
   return el ? String(el.className).includes('active') : null;
@@ -566,7 +573,7 @@ export class UploadPage {
     }
   }
 
-  async pageStatus(): Promise<UploadStatus> {
+  private async pageStatus(): Promise<UploadStatus> {
     const raw = await this.channel.evaluate(JS_PAGE_STATUS)
     const data = (raw ?? {}) as Record<string, unknown>
     return {
@@ -585,21 +592,25 @@ export class UploadPage {
     const { timeoutMs = 3_600_000, onSample } = options
     const started = Date.now()
     const samples: UploadSample[] = []
-    while (Date.now() - started < timeoutMs) {
-      const status = await this.pageStatus()
-      const sample: UploadSample = {
-        seconds: round((Date.now() - started) / 1_000),
-        done: status.done,
-        percents: status.percents,
-      }
-      samples.push(sample)
-      onSample?.(sample)
-      if (status.done >= expected) {
-        return { seconds: round((Date.now() - started) / 1_000), samples }
-      }
-      await sleep(1_000)
+    const outcome = await pollUntil({
+      timeoutMs,
+      intervalMs: 1_000,
+      check: async () => {
+        const status = await this.pageStatus()
+        const sample: UploadSample = {
+          seconds: round((Date.now() - started) / 1_000),
+          done: status.done,
+          percents: status.percents,
+        }
+        samples.push(sample)
+        onSample?.(sample)
+        return status.done >= expected ? status : undefined
+      },
+    })
+    if (outcome.status === 'timeout') {
+      throw new OpsdeckError('VIDEO_UPLOAD_TIMEOUT', '等待视频上传完成超时。')
     }
-    throw new OpsdeckError('VIDEO_UPLOAD_TIMEOUT', '等待视频上传完成超时。')
+    return { seconds: round((Date.now() - started) / 1_000), samples }
   }
 
   // ---------- 投递 ----------
@@ -624,9 +635,11 @@ export class UploadPage {
    */
   async waitSubmitResult(timeoutMs = 120_000): Promise<SubmitResult> {
     const markers = ['恭喜你上传第一个稿件', '投稿成功', '投递成功', '再投一个']
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const raw = await this.channel.evaluate(`(() => {
+    const outcome = await pollUntil<SubmitResult>({
+      timeoutMs,
+      intervalMs: 2_000,
+      check: async () => {
+        const raw = await this.channel.evaluate(`(() => {
   const text = document.body.innerText;
   const markers = ${JSON.stringify(markers)};
   const hit = markers.find(marker => text.includes(marker)) || null;
@@ -638,20 +651,22 @@ export class UploadPage {
     url: location.href,
   };
 })()`)
-      const data = (raw ?? {}) as Record<string, unknown>
-      const marker = typeof data['marker'] === 'string' ? data['marker'] : null
-      const formGone = data['formGone'] === true
-      if (marker !== null || formGone) {
+        const data = (raw ?? {}) as Record<string, unknown>
+        const marker = typeof data['marker'] === 'string' ? data['marker'] : null
+        const formGone = data['formGone'] === true
+        if (marker === null && !formGone) return undefined
         return {
           ok: true,
           marker,
           bvid: typeof data['bvid'] === 'string' ? data['bvid'] : null,
           url: typeof data['url'] === 'string' ? data['url'] : '',
         }
-      }
-      await sleep(2_000)
+      },
+    })
+    if (outcome.status === 'timeout') {
+      throw new OpsdeckError('PUBLISH_UNCONFIRMED', '提交后没有等到结果。')
     }
-    throw new OpsdeckError('PUBLISH_UNCONFIRMED', '提交后没有等到结果。')
+    return outcome.value
   }
 }
 

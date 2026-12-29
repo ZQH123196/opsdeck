@@ -5,22 +5,17 @@
  */
 
 import type { ConsoleChannel } from '../console/ports.js'
-import { ensureChrome, readChromeVersion } from '../console/chrome.js'
 import { stageFileForBrowser } from '../console/staging.js'
-import { mcpLogDirFor, openTab } from '../console/tabs.js'
 import type { PublishConfig } from '../config/publish-config.js'
-import { configError, fieldWriteError, humanRequiredError, isOpsdeckError, OpsdeckError } from '../errors.js'
+import { configError, fieldWriteError, humanRequiredError, OpsdeckError } from '../errors.js'
 import type { FormSnapshot, SubmitResult, UploadSample } from '../page/upload-page.js'
 import { UploadPage } from '../page/upload-page.js'
-import { requireLogin } from './login.js'
-import { SITE_HOME_URL } from '../page/site.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { awaitBvid } from '../read/archives.js'
 import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
-import { writeRunRecord } from '../state/run-record.js'
-import { sleep } from '../util/poll.js'
-import { beijingNowIso } from '../util/time.js'
+
+import { runWriteFlow, secondsSince, type WriteFlowDeps } from './write-flow.js'
 
 export interface PublishStep {
   field: string
@@ -59,139 +54,111 @@ export interface PublishOptions {
   onStep?: (step: PublishStep) => void
   onProgress?: (sample: UploadSample) => void
   keepPage?: boolean
+  /** 仅供测试注入。 */
+  deps?: WriteFlowDeps | undefined
 }
 
 export async function runPublish(config: PublishConfig, options: PublishOptions = {}): Promise<PublishRecord> {
-  const { onStep, onProgress, keepPage = false } = options
-  const startedAtMilliseconds = Date.now()
-  const startedAt = beijingNowIso(startedAtMilliseconds)
-
-  // 没有登录态就退 2，别等到页面读不出来才报一个可重试的 1。
-  await requireLogin(config.account)
-
-  const handle = await ensureChrome(config.account, SITE_HOME_URL)
-  const chromeVersion = await readChromeVersion(handle.debugBase)
-  const tab = await openTab(handle.debugBase, 'about:blank', mcpLogDirFor('publish'))
-  const record: PublishRecord = {
+  const { onStep, onProgress, keepPage = false, deps } = options
+  return await runWriteFlow<PublishRecord>({
     kind: 'publish',
-    startedAt,
-    finishedAt: startedAt,
-    seconds: 0,
-    ok: false,
-    config: summarizeConfig(config),
-    steps: [],
-    upload: null,
-    fillSeconds: 0,
-    stateBeforeSubmit: null,
-    submitCapture: null,
-    submitResult: null,
-    postCheck: null,
-    bvid: null,
-    runDir: null,
-  }
+    account: config.account,
+    keepPage,
+    deps,
+    createRecord: (startedAt) => ({
+      kind: 'publish',
+      startedAt,
+      finishedAt: startedAt,
+      seconds: 0,
+      ok: false,
+      config: summarizePublishConfig(config),
+      steps: [],
+      upload: null,
+      fillSeconds: 0,
+      stateBeforeSubmit: null,
+      submitCapture: null,
+      submitResult: null,
+      postCheck: null,
+      bvid: null,
+      runDir: null,
+    }),
+    control: (chromeVersion) => publishControlInput(config, chromeVersion),
+    run: async ({ channel, record }) => {
+      const openStarted = Date.now()
+      const page = await UploadPage.open(channel)
+      record.steps.push({ field: 'open-upload-page', seconds: secondsSince(openStarted) })
 
-  try {
-    const openStarted = Date.now()
-    const page = await UploadPage.open(tab.channel)
-    record.steps.push({ field: 'open-upload-page', seconds: secondsSince(openStarted) })
-
-    // 新版投稿页先选视频，表单与选项才挂载。先传视频，再核对选项，最后填表。
-    const videoPath = config.videos[0]
-    if (videoPath === undefined) {
-      throw new OpsdeckError('CONFIG_INVALID', '投稿配置里没有视频。', 2)
-    }
-    const windowsVideo = stageFileForBrowser(videoPath)
-    await page.attachVideo(windowsVideo)
-    const uploaded = await page.waitUploaded(1, { ...(onProgress === undefined ? {} : { onSample: onProgress }) })
-    record.upload = {
-      files: [videoPath],
-      seconds: uploaded.seconds,
-      samples: thinSamples(uploaded.samples),
-    }
-
-    // 表单挂载后才能核对分区与创作声明；核对发生在填表与提交之前。
-    const partitions = await page.partitionOptions()
-    if (!partitions.includes(config.partition)) {
-      throw configError(`分区里没有「${config.partition}」。可选 ${partitions.join('、')}`)
-    }
-    const declarations = await page.declarationOptions()
-    if (!declarations.includes(config.declaration)) {
-      throw configError(`创作声明里没有「${config.declaration}」。可选 ${declarations.join('、')}`)
-    }
-
-    const fillStarted = Date.now()
-    const plan: Array<{ field: string; action: () => Promise<void> }> = [
-      { field: 'title', action: async () => await page.setTitle(config.title) },
-      { field: 'description', action: async () => await page.setDescription(config.description) },
-      { field: 'declaration', action: async () => await page.setDeclaration(config.declaration) },
-      { field: 'partition', action: async () => await page.setPartition(config.partition) },
-      { field: 'tags', action: async () => await page.setTags(config.tags) },
-      { field: 'visibility', action: async () => await page.setVisibility(config.visibility) },
-    ]
-    if (config.cover !== null) {
-      const windowsCover = stageFileForBrowser(config.cover)
-      plan.push({
-        field: 'cover',
-        action: async () => {
-          await page.setCover(windowsCover)
-        },
-      })
-    }
-    plan.push({ field: 'schedule', action: async () => await page.setSchedule(config.scheduleAt) })
-
-    for (const step of plan) {
-      const stepStarted = Date.now()
-      await step.action()
-      const timing: PublishStep = { field: step.field, seconds: secondsSince(stepStarted) }
-      record.steps.push(timing)
-      onStep?.(timing)
-    }
-    record.fillSeconds = secondsSince(fillStarted)
-    const beforeSubmit = await page.snapshot()
-    record.stateBeforeSubmit = beforeSubmit
-    assertReadyToSubmit(beforeSubmit, config)
-
-    record.submitCapture = await captureSubmit(tab.channel, page)
-    record.submitResult = await page.waitSubmitResult()
-
-    const bvid = record.submitCapture.bvid ?? record.submitResult.bvid
-    record.postCheck = bvid === null ? null : await awaitBvid(tab.channel, bvid)
-    record.bvid = bvid
-    if (record.bvid === null) {
-      // 请求已经发出去了，可能已投递。这时不能退 1 诱导重投。
-      throw humanRequiredError(
-        '投递请求已发出但没拿到作品号。可能已经投递，先到创作中心核对，不要直接重投。',
-      )
-    }
-    assertPublishedVisibility(config, record.postCheck)
-    record.ok = true
-  } catch (error) {
-    record.ok = false
-    record.error = error instanceof Error ? error.message : String(error)
-    record.errorCode = isOpsdeckError(error) ? error.code : 'UNEXPECTED'
-    throw error
-  } finally {
-    const finishedAtMilliseconds = Date.now()
-    record.finishedAt = beijingNowIso(finishedAtMilliseconds)
-    record.seconds = secondsSince(startedAtMilliseconds)
-    // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
-    try {
-      record.runDir = writeRunRecord(record, { control: publishControlInput(config, chromeVersion) })
-    } catch (error) {
-      record.runDir = null
-      record.runDirError = error instanceof Error ? error.message : String(error)
-    }
-    if (keepPage) {
-      tab.channel.close()
-    } else {
-      try {
-        await tab.close()
-      } catch {
-        // 标签页关不掉不影响结果。
+      // 新版投稿页先选视频，表单与选项才挂载。先传视频，再核对选项，最后填表。
+      const videoPath = config.videos[0]
+      if (videoPath === undefined) {
+        throw new OpsdeckError('CONFIG_INVALID', '投稿配置里没有视频。', 2)
       }
-    }
-  }
-  return record
+      const windowsVideo = stageFileForBrowser(videoPath)
+      await page.attachVideo(windowsVideo)
+      const uploaded = await page.waitUploaded(1, { ...(onProgress === undefined ? {} : { onSample: onProgress }) })
+      record.upload = {
+        files: [videoPath],
+        seconds: uploaded.seconds,
+        samples: thinSamples(uploaded.samples),
+      }
+
+      // 表单挂载后才能核对分区与创作声明；核对发生在填表与提交之前。
+      const partitions = await page.partitionOptions()
+      if (!partitions.includes(config.partition)) {
+        throw configError(`分区里没有「${config.partition}」。可选 ${partitions.join('、')}`)
+      }
+      const declarations = await page.declarationOptions()
+      if (!declarations.includes(config.declaration)) {
+        throw configError(`创作声明里没有「${config.declaration}」。可选 ${declarations.join('、')}`)
+      }
+
+      const fillStarted = Date.now()
+      const plan: Array<{ field: string; action: () => Promise<void> }> = [
+        { field: 'title', action: async () => await page.setTitle(config.title) },
+        { field: 'description', action: async () => await page.setDescription(config.description) },
+        { field: 'declaration', action: async () => await page.setDeclaration(config.declaration) },
+        { field: 'partition', action: async () => await page.setPartition(config.partition) },
+        { field: 'tags', action: async () => await page.setTags(config.tags) },
+        { field: 'visibility', action: async () => await page.setVisibility(config.visibility) },
+      ]
+      if (config.cover !== null) {
+        const windowsCover = stageFileForBrowser(config.cover)
+        plan.push({
+          field: 'cover',
+          action: async () => {
+            await page.setCover(windowsCover)
+          },
+        })
+      }
+      plan.push({ field: 'schedule', action: async () => await page.setSchedule(config.scheduleAt) })
+
+      for (const step of plan) {
+        const stepStarted = Date.now()
+        await step.action()
+        const timing: PublishStep = { field: step.field, seconds: secondsSince(stepStarted) }
+        record.steps.push(timing)
+        onStep?.(timing)
+      }
+      record.fillSeconds = secondsSince(fillStarted)
+      const beforeSubmit = await page.snapshot()
+      record.stateBeforeSubmit = beforeSubmit
+      assertReadyToSubmit(beforeSubmit, config)
+
+      record.submitCapture = await captureSubmit(channel, page)
+      record.submitResult = await page.waitSubmitResult()
+
+      const bvid = record.submitCapture.bvid ?? record.submitResult.bvid
+      record.postCheck = bvid === null ? null : await awaitBvid(channel, bvid)
+      record.bvid = bvid
+      if (record.bvid === null) {
+        // 请求已经发出去了，可能已投递。这时不能退 1 诱导重投。
+        throw humanRequiredError(
+          '投递请求已发出但没拿到作品号。可能已经投递，先到创作中心核对，不要直接重投。',
+        )
+      }
+      assertPublishedVisibility(config, record.postCheck)
+    },
+  })
 }
 
 /**
@@ -307,13 +274,14 @@ export function publishControlInput(config: PublishConfig, chromeVersion: string
     sources.push({ role: 'cover', path: config.cover })
   }
   return {
-    params: summarizeConfig(config),
+    params: summarizePublishConfig(config),
     sources,
     chromeVersion,
   }
 }
 
-function summarizeConfig(config: PublishConfig): Record<string, unknown> {
+/** 投稿配置摘要：投稿配置、运行记录与控制文件共用同一份口径。 */
+export function summarizePublishConfig(config: PublishConfig): Record<string, unknown> {
   return {
     source: config.source,
     account: config.account,
@@ -334,10 +302,6 @@ function summarizeConfig(config: PublishConfig): Record<string, unknown> {
 function thinSamples(samples: UploadSample[]): UploadSample[] {
   const stride = Math.max(1, Math.floor(samples.length / 60))
   return samples.filter((_, index) => index % stride === 0)
-}
-
-function secondsSince(startedAtMilliseconds: number): number {
-  return Math.round((Date.now() - startedAtMilliseconds) / 10) / 100
 }
 
 const SENSITIVE_QUERY = new Set([

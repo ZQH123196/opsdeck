@@ -7,15 +7,15 @@
 
 import type { ConsoleChannel } from '../console/ports.js'
 import { fieldWriteError } from '../errors.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil, sleep } from '../util/poll.js'
 
-import { EDIT_PAGE_URL_TEMPLATE } from './selectors.js'
+import { DESCRIPTION_EDITOR, EDIT_PAGE_URL_TEMPLATE, TITLE_INPUT } from './selectors.js'
 import { UploadPage } from './upload-page.js'
 
 const JS_EDIT_READY = `(() => {
-  const input = document.querySelector('input[placeholder="请输入稿件标题"]');
+  const input = document.querySelector('${TITLE_INPUT}');
   if (!input || !input.value) return false;
-  return Boolean(document.querySelector('.desc-container .ql-editor'));
+  return Boolean(document.querySelector('${DESCRIPTION_EDITOR}'));
 })()`
 
 /** 打开指定作品的编辑页，返回可用的页面模型。 */
@@ -27,14 +27,15 @@ export async function openEditPage(
 ): Promise<UploadPage> {
   const url = EDIT_PAGE_URL_TEMPLATE.replace('{bvid}', bvid).replace('{aid}', String(aid))
   await channel.navigate(url, 45_000)
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if ((await channel.evaluate(JS_EDIT_READY)) === true) {
-      // 数据灌进来之后还有一轮渲染，等稳了再动字段。
-      await sleep(2_000)
-      return new UploadPage(channel)
-    }
-    await sleep(1_000)
+  const outcome = await pollUntil({
+    timeoutMs,
+    intervalMs: 1_000,
+    check: async () => ((await channel.evaluate(JS_EDIT_READY)) === true ? true : undefined),
+  })
+  if (outcome.status === 'timeout') {
+    throw fieldWriteError('作品编辑页没有加载出来。')
   }
-  throw fieldWriteError('作品编辑页没有加载出来。')
+  // 数据灌进来之后还有一轮渲染，等稳了再动字段。
+  await sleep(2_000)
+  return new UploadPage(channel)
 }

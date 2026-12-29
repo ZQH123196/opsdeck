@@ -10,9 +10,9 @@
  * 3. 删除：必须先把鼠标移到操作条上，「更多」按钮才从零尺寸变成可点。
  */
 
-import type { ConsoleChannel, ResponseWaiter } from '../console/ports.js'
+import type { ConsoleChannel, PagePoint, ResponseWaiter } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil, sleep } from '../util/poll.js'
 
 const VIDEO_URL = 'https://www.bilibili.com/video/'
 
@@ -31,7 +31,13 @@ function parseReplyAnswer(text: string): Record<string, unknown> {
   }
 }
 
-const PRELUDE = `
+/**
+ * 评论区脚本共用的前导：递归遍历 shadow DOM 的收集器、按标签找节点、
+ * 取卡片正文、按片段找卡片、取节点中心坐标。
+ *
+ * 深度上限、遍历顺序与跳过标签与改写前逐字一致。
+ */
+const SHADOW_DOM_RUNTIME = `
   const skip = new Set(['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE']);
   const collect = (root, depth, out) => {
     if (!root || depth > 8) return out;
@@ -41,51 +47,47 @@ const PRELUDE = `
     }
     return out;
   };
+  const findTag = (tag, root, depth) => {
+    if (!root || depth > 6) return null;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.tagName.toLowerCase() === tag) return el;
+      if (el.shadowRoot) {
+        const hit = findTag(tag, el.shadowRoot, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
   const textOfThread = (thread) => collect(thread.shadowRoot || thread, 0, [])
     .filter(el => !skip.has(el.tagName) && el.children.length === 0)
     .map(el => (el.textContent || '').trim()).filter(Boolean).join(' ');
   const comments = document.querySelector('bili-comments');
+  const findThread = (contains) => {
+    if (!comments || !comments.shadowRoot) return null;
+    const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
+    return threads.find(item => textOfThread(item).includes(contains)) || null;
+  };
+  const centerOf = (el) => {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  };
 `
 
-const JS_READY = `(() => {
-  const find = (tag, root, depth) => {
-    if (!root || depth > 6) return null;
-    for (const el of root.querySelectorAll('*')) {
-      if (el.tagName.toLowerCase() === tag) return el;
-      if (el.shadowRoot) {
-        const hit = find(tag, el.shadowRoot, depth + 1);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  const comments = document.querySelector('bili-comments');
+const JS_READY = `(() => {${SHADOW_DOM_RUNTIME}
   if (!comments || !comments.shadowRoot) return false;
-  const box = find('bili-comment-rich-textarea', comments.shadowRoot, 0);
+  const box = findTag('bili-comment-rich-textarea', comments.shadowRoot, 0);
   return Boolean(box && box.shadowRoot && box.shadowRoot.querySelector('[contenteditable="true"]'));
 })()`
 
-const JS_COUNT = `(() => {
-  const find = (tag, root, depth) => {
-    if (!root || depth > 6) return null;
-    for (const el of root.querySelectorAll('*')) {
-      if (el.tagName.toLowerCase() === tag) return el;
-      if (el.shadowRoot) {
-        const hit = find(tag, el.shadowRoot, depth + 1);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  const comments = document.querySelector('bili-comments');
+const JS_COUNT = `(() => {${SHADOW_DOM_RUNTIME}
   if (!comments || !comments.shadowRoot) return null;
-  const header = find('bili-comments-header-renderer', comments.shadowRoot, 0);
+  const header = findTag('bili-comments-header-renderer', comments.shadowRoot, 0);
   if (!header || !header.shadowRoot) return null;
   const match = (header.shadowRoot.textContent || '').match(/评论\\s*(\\d+)/);
   return match ? Number(match[1]) : null;
 })()`
 
-const JS_LIST_TEXTS = `(() => {${PRELUDE}
+const JS_LIST_TEXTS = `(() => {${SHADOW_DOM_RUNTIME}
   if (!comments || !comments.shadowRoot) return [];
   const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
   return threads.map(thread => {
@@ -122,31 +124,17 @@ const JS_ELEMENT_AT = (x: number, y: number): string => `(() => {
   return { tag: el.tagName.toLowerCase(), text: (el.innerText || el.textContent || '').trim().slice(0, 8) };
 })()`
 
-const JS_FIND_VISIBLE_LEAF = (label: string): string => `(() => {
-  const skip = new Set(['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE']);
-  const collect = (root, depth, out) => {
-    if (!root || depth > 8) return out;
-    for (const el of root.querySelectorAll('*')) {
-      out.push(el);
-      if (el.shadowRoot) collect(el.shadowRoot, depth + 1, out);
-    }
-    return out;
-  };
+const JS_FIND_VISIBLE_LEAF = (label: string): string => `(() => {${SHADOW_DOM_RUNTIME}
   const target = ${JSON.stringify(label)};
   for (const el of collect(document, 0, [])) {
     if (skip.has(el.tagName) || el.children.length > 0) continue;
     if ((el.textContent || '').trim() !== target) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    return centerOf(el);
   }
   return null;
 })()`
-
-export interface CommentPoint {
-  x: number
-  y: number
-}
 
 export interface PostedComment {
   ok: boolean
@@ -156,7 +144,8 @@ export interface PostedComment {
   needCaptcha: boolean
 }
 
-export interface ActionBarPoint extends CommentPoint {}
+/** 兼容导出：坐标形状统一用端口层的 `PagePoint`。 */
+export type CommentPoint = PagePoint
 
 function firstLine(text: string): string {
   return text.split('\n')[0] ?? ''
@@ -182,6 +171,105 @@ export function firstLineOf(text: string): string {
   return firstLine(text)
 }
 
+/** 把页面脚本交回的坐标对象解析成端口坐标。不是两个数字就返回 null。 */
+export function parsePoint(result: unknown): CommentPoint | null {
+  if (result === null || typeof result !== 'object') return null
+  const { x, y } = result as { x?: unknown; y?: unknown }
+  if (typeof x !== 'number' || typeof y !== 'number') return null
+  return { x, y }
+}
+
+/** 找指定卡片里某个动作写的脚本（置顶菜单项等）。 */
+function threadActionScript(contains: string, label: string): string {
+  return `(() => {${SHADOW_DOM_RUNTIME}
+  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
+  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
+  const thread = findThread(${JSON.stringify(contains)});
+  if (!thread) return { error: 'no-thread', have: threads.length };
+  const nodes = collect(thread.shadowRoot || thread, 0, []);
+  const target = nodes.find(el => !skip.has(el.tagName)
+    && el.children.length === 0
+    && (el.textContent || '').trim() === ${JSON.stringify(label)});
+  if (!target) return { error: 'no-action', have: textOfThread(thread).slice(0, 200) };
+  target.click();
+  return { ok: true, tag: target.tagName.toLowerCase() };
+})()`
+}
+
+/** 找卡片里操作条上的坐标。button = reply 取第一个可见按钮，more 取最后一个可见按钮。 */
+function actionBarPointScript(contains: string, button: 'reply' | 'more'): string {
+  return `(() => {${SHADOW_DOM_RUNTIME}
+  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
+  const thread = findThread(${JSON.stringify(contains)});
+  if (!thread) return { error: 'no-thread' };
+  const bars = collect(thread.shadowRoot || thread, 0, [])
+    .filter(el => el.tagName.toLowerCase() === 'bili-comment-action-buttons-renderer');
+  if (!bars.length) return { error: 'no-bar' };
+  const barRoot = bars[0].shadowRoot;
+  if (!barRoot) return { error: 'no-bar-root' };
+  const visible = [...barRoot.querySelectorAll('button')]
+    .filter(el => el.getBoundingClientRect().width > 0);
+  const wanted = ${JSON.stringify(button)};
+  const target = wanted === 'more'
+    ? visible[visible.length - 1]
+    : visible.find(el => (el.innerText || '').trim() === '回复');
+  if (!target) return { error: 'no-button' };
+  target.scrollIntoView({ block: 'center' });
+  return centerOf(target);
+})()`
+}
+
+/** 操作条本体的位置。悬停这里才会让「更多」按钮出现。 */
+function actionBarAnchorScript(contains: string): string {
+  return `(() => {${SHADOW_DOM_RUNTIME}
+  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
+  const thread = findThread(${JSON.stringify(contains)});
+  if (!thread) return { error: 'no-thread' };
+  const bars = collect(thread.shadowRoot || thread, 0, [])
+    .filter(el => el.tagName.toLowerCase() === 'bili-comment-action-buttons-renderer');
+  if (!bars.length) return { error: 'no-bar' };
+  bars[0].scrollIntoView({ block: 'center' });
+  return centerOf(bars[0]);
+})()`
+}
+
+/** 卡片里可见的 contenteditable 节点。回复输入框就用它。 */
+function threadEditablesScript(contains: string, mode: 'point' | 'text'): string {
+  return `(() => {${SHADOW_DOM_RUNTIME}
+  if (!comments || !comments.shadowRoot) return ${mode === 'point' ? "{ error: 'no-comments' }" : "''"};
+  const thread = findThread(${JSON.stringify(contains)});
+  if (!thread) return ${mode === 'point' ? "{ error: 'no-thread' }" : "''"};
+  const editables = collect(thread.shadowRoot || thread, 0, [])
+    .filter(el => el.getAttribute && el.getAttribute('contenteditable') === 'true')
+    .filter(el => el.getBoundingClientRect().height > 0);
+  const editor = editables[editables.length - 1];
+  ${
+    mode === 'point'
+      ? `if (!editor) return { error: 'no-editor' };
+  editor.scrollIntoView({ block: 'center' });
+  const rect = editor.getBoundingClientRect();
+  return { x: rect.x + 20, y: rect.y + rect.height / 2 };`
+      : `return editor ? (editor.innerText || '') : '';`
+  }
+})()`
+}
+
+/** 卡片里可见的提交按钮坐标。 */
+function replySubmitScript(contains: string): string {
+  return `(() => {${SHADOW_DOM_RUNTIME}
+  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
+  const thread = findThread(${JSON.stringify(contains)});
+  if (!thread) return { error: 'no-thread' };
+  const buttons = collect(thread.shadowRoot || thread, 0, [])
+    .filter(el => el.tagName.toLowerCase() === 'button')
+    .filter(el => (el.innerText || '').trim() === '发布' && el.getBoundingClientRect().width > 0);
+  const button = buttons[buttons.length - 1];
+  if (!button) return { error: 'no-submit' };
+  button.scrollIntoView({ block: 'center' });
+  return centerOf(button);
+})()`
+}
+
 export class CommentBox {
   readonly channel: ConsoleChannel
   bvid: string | null = null
@@ -194,15 +282,15 @@ export class CommentBox {
   async open(bvid: string, timeoutMs = 45_000): Promise<void> {
     this.bvid = bvid
     await this.channel.navigate(`${VIDEO_URL}${bvid}`, timeoutMs)
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if ((await this.channel.evaluate(JS_READY)) === true) {
-        await sleep(1_000)
-        return
-      }
-      await sleep(1_000)
+    const outcome = await pollUntil({
+      timeoutMs,
+      intervalMs: 1_000,
+      check: async () => ((await this.channel.evaluate(JS_READY)) === true ? true : undefined),
+    })
+    if (outcome.status === 'timeout') {
+      throw new OpsdeckError('PAGE_NOT_READY', '评论区没有加载出来。')
     }
-    throw new OpsdeckError('PAGE_NOT_READY', '评论区没有加载出来。')
+    await sleep(1_000)
   }
 
   /** 评论区标题上的条数。读不到给 null。 */
@@ -236,20 +324,9 @@ export class CommentBox {
 
   /** 焦点目标：顶层编辑器，或指定评论下的回复编辑器。 */
   private async hit(action: 'focus' | 'submit'): Promise<Record<string, unknown>> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
+    const result = await this.channel.evaluate(`(() => {${SHADOW_DOM_RUNTIME}
   if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const find = (tag, root, depth) => {
-    if (!root || depth > 6) return null;
-    for (const el of root.querySelectorAll('*')) {
-      if (el.tagName.toLowerCase() === tag) return el;
-      if (el.shadowRoot) {
-        const hit = find(tag, el.shadowRoot, depth + 1);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  const area = find('bili-comment-rich-textarea', comments.shadowRoot, 0);
+  const area = findTag('bili-comment-rich-textarea', comments.shadowRoot, 0);
   const editable = area && area.shadowRoot ? area.shadowRoot.querySelector('[contenteditable="true"]') : null;
   if (!editable) return { error: 'no-editor' };
   if (${JSON.stringify(action)} === 'submit') {
@@ -297,14 +374,10 @@ export class CommentBox {
     if (focus['error'] !== undefined) {
       throw new OpsdeckError('PAGE_NOT_READY', `找不到评论输入框：${String(focus['error'])}`)
     }
-    await this.clickPoint({ x: Number(focus['x']), y: Number(focus['y']) })
-    await sleep(600)
-    await this.typeMultiline(text)
-    await sleep(800)
-    const typed = String((await this.hit('focus'))['typed'] ?? '')
-    if (!editorTextMatches(typed, text)) {
-      throw new OpsdeckError('COMMENT_POST_FAILED', `评论没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
-    }
+    await this.focusAndType({ x: Number(focus['x']), y: Number(focus['y']) }, text, async () => {
+      const typed = String((await this.hit('focus'))['typed'] ?? '')
+      return typed
+    }, 'COMMENT_POST_FAILED', '评论')
 
     let answer: Record<string, unknown> | null = null
     let lastError: string = ''
@@ -346,6 +419,26 @@ export class CommentBox {
     return this.toPostedComment(answer, text)
   }
 
+  /**
+   * 输入文本并校验输入框已落字。发顶层评论与回复共用这一段顺序。
+   * 输入框不存在或不匹配各自按调用方给的错误码抛出。
+   */
+  private async focusAndType(
+    point: CommentPoint,
+    text: string,
+    readTyped: () => Promise<string>,
+    errorCode: 'COMMENT_POST_FAILED' | 'REPLY_POST_FAILED',
+    subject: string,
+  ): Promise<void> {
+    await this.clickPoint(point)
+    await sleep(600)
+    await this.typeMultiline(text)
+    await sleep(800)
+    const typed = await readTyped()
+    if (!editorTextMatches(typed, text)) {
+      throw new OpsdeckError(errorCode, `${subject}没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
+    }
+  }
 
   /** 应答里的字段抽成统一形状。风控要验证码时不算成功。 */
   private toPostedComment(answer: Record<string, unknown>, text: string): PostedComment {
@@ -394,25 +487,13 @@ export class CommentBox {
 
   /** 在指定评论的卡片里点一个动作。动作名如「设为置顶」。 */
   private async threadAction(contains: string, label: string): Promise<Record<string, unknown>> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return { error: 'no-thread', have: threads.length };
-  const nodes = collect(thread.shadowRoot || thread, 0, []);
-  const target = nodes.find(el => !skip.has(el.tagName)
-    && el.children.length === 0
-    && (el.textContent || '').trim() === ${JSON.stringify(label)});
-  if (!target) return { error: 'no-action', have: textOfThread(thread).slice(0, 200) };
-  target.click();
-  return { ok: true, tag: target.tagName.toLowerCase() };
-})()`)
+    const result = await this.channel.evaluate(threadActionScript(contains, label))
     return (result ?? {}) as Record<string, unknown>
   }
 
   /** 这条评论现在是不是置顶。列表里出现「取消置顶」动作就是已置顶。 */
   async isPinned(contains: string): Promise<boolean> {
-    const rows = await this.listTexts(Number.POSITIVE_INFINITY)
+    const rows = await this.allTexts()
     return rows.some((row) => row.includes(contains) && row.includes('取消置顶'))
   }
 
@@ -475,31 +556,17 @@ export class CommentBox {
     await this.scrollToList()
     await sleep(1_500)
     // 列表不设条数上限：目标评论可能排在很后面，截断列表会让失败变成成功。
-    const remaining = await this.listTexts(Number.POSITIVE_INFINITY)
+    const remaining = await this.allTexts()
     if (remaining.some((item) => item.includes(contains))) {
       throw new OpsdeckError('COMMENT_DELETE_FAILED', '删除后评论还在列表里。')
     }
     return { deleted: contains, count: await this.count() }
   }
 
-
   /** 操作条本体的位置。悬停这里才会让「更多」按钮出现。 */
   async actionBarAnchor(contains: string): Promise<CommentPoint | null> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return { error: 'no-thread' };
-  const bars = collect(thread.shadowRoot || thread, 0, [])
-    .filter(el => el.tagName.toLowerCase() === 'bili-comment-action-buttons-renderer');
-  if (!bars.length) return { error: 'no-bar' };
-  bars[0].scrollIntoView({ block: 'center' });
-  const rect = bars[0].getBoundingClientRect();
-  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-})()`)
-    const data = (result ?? {}) as Record<string, unknown>
-    if (typeof data['x'] !== 'number' || typeof data['y'] !== 'number') return null
-    return { x: data['x'], y: data['y'] }
+    const result = await this.channel.evaluate(actionBarAnchorScript(contains))
+    return parsePoint(result)
   }
 
   /**
@@ -507,38 +574,14 @@ export class CommentBox {
    * button = reply 取第一个可见按钮，more 取最后一个可见按钮。
    */
   async actionBarPoint(contains: string, button: 'reply' | 'more'): Promise<CommentPoint | null> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return { error: 'no-thread' };
-  const bars = collect(thread.shadowRoot || thread, 0, [])
-    .filter(el => el.tagName.toLowerCase() === 'bili-comment-action-buttons-renderer');
-  if (!bars.length) return { error: 'no-bar' };
-  const barRoot = bars[0].shadowRoot;
-  if (!barRoot) return { error: 'no-bar-root' };
-  const visible = [...barRoot.querySelectorAll('button')]
-    .filter(el => el.getBoundingClientRect().width > 0);
-  const wanted = ${JSON.stringify(button)};
-  const target = wanted === 'more'
-    ? visible[visible.length - 1]
-    : visible.find(el => (el.innerText || '').trim() === '回复');
-  if (!target) return { error: 'no-button' };
-  target.scrollIntoView({ block: 'center' });
-  const rect = target.getBoundingClientRect();
-  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-})()`)
-    const data = (result ?? {}) as Record<string, unknown>
-    if (typeof data['x'] !== 'number' || typeof data['y'] !== 'number') return null
-    return { x: data['x'], y: data['y'] }
+    const result = await this.channel.evaluate(actionBarPointScript(contains, button))
+    return parsePoint(result)
   }
 
   /** 找页面上可见且文本等于 label 的叶子节点。 */
   async findVisibleLeaf(label: string): Promise<CommentPoint | null> {
     const result = await this.channel.evaluate(JS_FIND_VISIBLE_LEAF(label))
-    const data = (result ?? {}) as Record<string, unknown>
-    if (typeof data['x'] !== 'number' || typeof data['y'] !== 'number') return null
-    return { x: data['x'], y: data['y'] }
+    return parsePoint(result)
   }
 
   /** 点确认弹窗里的按钮。文案优先「确定」，其次「确认」。 */
@@ -577,14 +620,7 @@ export class CommentBox {
     if (editor === null) {
       throw new OpsdeckError('REPLY_POST_FAILED', '点开「回复」之后没有出现回复输入框。')
     }
-    await this.clickPoint(editor)
-    await sleep(600)
-    await this.typeMultiline(text)
-    await sleep(800)
-    const typed = await this.replyTypedText(contains)
-    if (!editorTextMatches(typed, text)) {
-      throw new OpsdeckError('REPLY_POST_FAILED', `回复没写进输入框：${JSON.stringify(typed.slice(0, 60))}`)
-    }
+    await this.focusAndType(editor, text, async () => await this.replyTypedText(contains), 'REPLY_POST_FAILED', '回复')
 
     const submit = await this.replySubmitPoint(contains)
     if (submit === null) {
@@ -606,59 +642,19 @@ export class CommentBox {
 
   /** 回复输入框的位置。只认被回复评论所在卡片里的可见 contenteditable。 */
   async replyEditorPoint(contains: string): Promise<CommentPoint | null> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return { error: 'no-thread' };
-  const editables = collect(thread.shadowRoot || thread, 0, [])
-    .filter(el => el.getAttribute && el.getAttribute('contenteditable') === 'true')
-    .filter(el => el.getBoundingClientRect().height > 0);
-  const editor = editables[editables.length - 1];
-  if (!editor) return { error: 'no-editor' };
-  editor.scrollIntoView({ block: 'center' });
-  const rect = editor.getBoundingClientRect();
-  return { x: rect.x + 20, y: rect.y + rect.height / 2 };
-})()`)
-    const data = (result ?? {}) as Record<string, unknown>
-    if (typeof data['x'] !== 'number' || typeof data['y'] !== 'number') return null
-    return { x: data['x'], y: data['y'] }
+    const result = await this.channel.evaluate(threadEditablesScript(contains, 'point'))
+    return parsePoint(result)
   }
 
   /** 回复输入框里已经写进去的文字。 */
   async replyTypedText(contains: string): Promise<string> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return '';
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return '';
-  const editables = collect(thread.shadowRoot || thread, 0, [])
-    .filter(el => el.getAttribute && el.getAttribute('contenteditable') === 'true')
-    .filter(el => el.getBoundingClientRect().height > 0);
-  const editor = editables[editables.length - 1];
-  return editor ? (editor.innerText || '') : '';
-})()`)
+    const result = await this.channel.evaluate(threadEditablesScript(contains, 'text'))
     return typeof result === 'string' ? result : ''
   }
 
   /** 回复区域的「发布」按钮位置。 */
   async replySubmitPoint(contains: string): Promise<CommentPoint | null> {
-    const result = await this.channel.evaluate(`(() => {${PRELUDE}
-  if (!comments || !comments.shadowRoot) return { error: 'no-comments' };
-  const threads = [...comments.shadowRoot.querySelectorAll('bili-comment-thread-renderer')];
-  const thread = threads.find(item => textOfThread(item).includes(${JSON.stringify(contains)}));
-  if (!thread) return { error: 'no-thread' };
-  const buttons = collect(thread.shadowRoot || thread, 0, [])
-    .filter(el => el.tagName.toLowerCase() === 'button')
-    .filter(el => (el.innerText || '').trim() === '发布' && el.getBoundingClientRect().width > 0);
-  const button = buttons[buttons.length - 1];
-  if (!button) return { error: 'no-submit' };
-  button.scrollIntoView({ block: 'center' });
-  const rect = button.getBoundingClientRect();
-  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-})()`)
-    const data = (result ?? {}) as Record<string, unknown>
-    if (typeof data['x'] !== 'number' || typeof data['y'] !== 'number') return null
-    return { x: data['x'], y: data['y'] }
+    const result = await this.channel.evaluate(replySubmitScript(contains))
+    return parsePoint(result)
   }
 }

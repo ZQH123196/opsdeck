@@ -5,10 +5,9 @@
  * 参数错误退 2，业务失败退 1，需要人工退 2。帮助与版本退 0。
  */
 
-import { createRequire } from 'node:module'
-
 import { Command, CommanderError } from 'commander'
 
+import { loadBuildInfo } from '../build-info.js'
 import { createJsonlFileLogger } from '../logging/logger.js'
 import { logsRoot } from '../config/paths.js'
 import { isOpsdeckError } from '../errors.js'
@@ -26,15 +25,14 @@ import { registerTuiCommand } from './commands/tui.js'
 import { DEFAULT_ACCOUNT } from './options.js'
 import { printLine } from './output.js'
 
-const require = createRequire(import.meta.url)
-const packageJson = require('../../package.json') as { version: string }
+const buildInfo = loadBuildInfo()
 
 const program = new Command()
 
 program
   .name('opsdeck')
   .description('agent 运营工具箱：按投稿配置驱动专用 Chrome，完成投稿、编辑、评论与只读采集。')
-  .version(packageJson.version)
+  .version(buildInfo.version ?? '0.0.0')
   .option('--account <name>', '账号标识，对应专用 Chrome 的一个 profile', DEFAULT_ACCOUNT)
   .option('--json', '以 JSON 输出结果')
   .exitOverride()

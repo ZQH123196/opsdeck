@@ -6,13 +6,12 @@
  */
 
 import type { ConsoleChannel } from '../console/ports.js'
-import { ensureChrome } from '../console/chrome.js'
-import { closeTab, openTab } from '../console/tabs.js'
+import { withAccountTab } from '../console/tabs.js'
 import { OpsdeckError } from '../errors.js'
 import { archiveListQuery, ARCHIVE_MANAGER_URL } from '../page/selectors.js'
 import { SITE_HOME_URL } from '../page/site.js'
 import { numberOr0 } from '../util/number.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil, sleep } from '../util/poll.js'
 
 import { readJsonInPage } from './read-json.js'
 
@@ -103,24 +102,18 @@ export async function awaitBvid(
   bvid: string,
   timeoutMs = 90_000,
 ): Promise<ArchiveRow | null> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const rows = await readArchives(channel)
-    const found = rows.find((row) => row.bvid === bvid)
-    if (found !== undefined) return found
-    await sleep(5_000)
-  }
-  return null
+  const outcome = await pollUntil({
+    timeoutMs,
+    intervalMs: 5_000,
+    check: async () => {
+      const rows = await readArchives(channel)
+      return rows.find((row) => row.bvid === bvid)
+    },
+  })
+  return outcome.status === 'matched' ? outcome.value : null
 }
 
 /** 给只读命令用：自己开一个标签页读作品列表。 */
 export async function readArchivesForAccount(account: string): Promise<ArchiveRow[]> {
-  const handle = await ensureChrome(account, SITE_HOME_URL)
-  const tab = await openTab(handle.debugBase, SITE_HOME_URL)
-  try {
-    return await readArchives(tab.channel)
-  } finally {
-    tab.channel.close()
-    await closeTab(handle.debugBase, tab.targetId)
-  }
+  return await withAccountTab(account, SITE_HOME_URL, async (channel) => await readArchives(channel))
 }

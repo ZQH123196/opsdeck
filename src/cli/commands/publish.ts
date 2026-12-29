@@ -6,7 +6,7 @@ import { DEFAULT_ACCOUNT, type GlobalOptions } from '../options.js'
 import { formatFields, printJson, printLine } from '../output.js'
 import { loadPublishConfig } from '../../config/publish-config.js'
 import { VISIBILITY_LABELS } from '../../page/selectors.js'
-import { runPublish } from '../../flows/publish.js'
+import { runPublish, summarizePublishConfig } from '../../flows/publish.js'
 import { formatCount, formatEpochSeconds } from '../../util/time.js'
 
 export function registerPublishCommands(program: Command): void {
@@ -24,7 +24,7 @@ export function registerPublishCommands(program: Command): void {
 
       if (options.dryRun === true) {
         if (global.json) {
-          printJson(summarize(config))
+          printJson(summarizePublishConfig(config))
           return
         }
         printLine('投稿配置校验通过。dry-run 没有动浏览器。')
@@ -76,21 +76,4 @@ export function registerPublishCommands(program: Command): void {
         ]),
       )
     })
-}
-
-function summarize(config: ReturnType<typeof loadPublishConfig>): Record<string, unknown> {
-  return {
-    source: config.source,
-    account: config.account,
-    videos: config.videos,
-    cover: config.cover,
-    title: config.title,
-    partition: config.partition,
-    declaration: config.declaration,
-    tags: config.tags,
-    description: config.description,
-    visibility: config.visibility,
-    publishMode: config.publishMode,
-    scheduleAt: config.scheduleAt,
-  }
 }

@@ -8,7 +8,7 @@
 
 import type { ConsoleChannel } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil } from '../util/poll.js'
 
 /** B 站主域。各子域的接口对 B 站子域回 CORS 头，页面内 fetch 才能带 cookie。 */
 const BILIBILI_DOMAIN = 'bilibili.com'
@@ -37,13 +37,16 @@ export async function readPageOrigin(channel: ConsoleChannel): Promise<string> {
  * 新建标签页先到 about:blank，导航目标是稍后才加载的，不能只看一次。
  */
 export async function waitForBilibiliPage(channel: ConsoleChannel, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
   let origin = ''
-  while (Date.now() < deadline) {
-    origin = await readPageOrigin(channel)
-    if (isBilibiliOrigin(origin)) return
-    await sleep(200)
-  }
+  const outcome = await pollUntil({
+    timeoutMs,
+    intervalMs: 200,
+    check: async () => {
+      origin = await readPageOrigin(channel)
+      return isBilibiliOrigin(origin) ? true : undefined
+    },
+  })
+  if (outcome.status === 'matched') return
   throw new OpsdeckError(
     'READ_FAILED',
     `当前标签页不在 B 站页面（origin=${origin === '' ? '空' : origin}），读不了接口。`,

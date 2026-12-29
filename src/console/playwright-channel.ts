@@ -16,9 +16,9 @@
  */
 
 import { chromium } from 'playwright'
-import type { Browser, BrowserContext, CDPSession, Page } from 'playwright'
+import type { Browser, BrowserContext, CDPSession, Page, Response } from 'playwright'
 import { OpsdeckError } from '../errors.js'
-import { sleep } from '../util/poll.js'
+import { pollUntil } from '../util/poll.js'
 import type {
   ConsoleChannel,
   PageCookie,
@@ -41,6 +41,15 @@ interface Connection {
   readonly session: CDPSession
 }
 
+/**
+ * 会话层内部子接口：能交出 Playwright 上下文的通道。
+ *
+ * 只有装内嵌 MCP 时才用 `context()`。它不走公共端口，页面层、流程层、读采集层看不到它。
+ */
+export interface PlaywrightBackedChannel extends ConsoleChannel {
+  context(): Promise<BrowserContext>
+}
+
 export interface PlaywrightChannelOptions {
   /** 浏览器级 CDP 地址，形如 `ws://127.0.0.1:9333/devtools/browser/<id>`。 */
   readonly browserUrl: string
@@ -52,11 +61,11 @@ export interface PlaywrightChannelOptions {
 /**
  * 建通道。首次调用任一动作时才连接：构造通道本身不碰网络。
  */
-export function createPlaywrightChannel(options: PlaywrightChannelOptions): ConsoleChannel {
+export function createPlaywrightChannel(options: PlaywrightChannelOptions): PlaywrightBackedChannel {
   return new PlaywrightConsoleChannel(options)
 }
 
-class PlaywrightConsoleChannel implements ConsoleChannel {
+class PlaywrightConsoleChannel implements PlaywrightBackedChannel {
   private readonly options: PlaywrightChannelOptions
   private connection: Connection | undefined
   private connecting: Promise<Connection> | undefined
@@ -89,20 +98,23 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
   }
 
   async waitReady(timeoutMs = 30_000): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      let state: unknown
-      try {
-        state = await this.evaluate('document.readyState', false)
-      } catch (error: unknown) {
-        // 只吞导航期执行上下文被销毁这一类：它不是失败，是还没就绪。
-        if (!isExecutionContextGone(error)) throw error
-        state = undefined
-      }
-      if (state === 'complete') return true
-      await sleep(WAIT_READY_POLL_MS)
-    }
-    return false
+    if (timeoutMs <= 0) return false
+    const outcome = await pollUntil({
+      timeoutMs,
+      intervalMs: WAIT_READY_POLL_MS,
+      check: async () => {
+        let state: unknown
+        try {
+          state = await this.evaluate('document.readyState', false)
+        } catch (error: unknown) {
+          // 只吞导航期执行上下文被销毁这一类：它不是失败，是还没就绪。
+          if (!isExecutionContextGone(error)) throw error
+          state = undefined
+        }
+        return state === 'complete' ? true : undefined
+      },
+    })
+    return outcome.status === 'matched'
   }
 
   async navigate(url: string, timeoutMs = 30_000): Promise<void> {
@@ -205,27 +217,21 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
   }
 
   captureResponse(matcher: ResponseMatcher, timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS): ResponseWaiter {
+    const controller = new AbortController()
     let settled = false
-    let timer: NodeJS.Timeout | undefined
     let rejectOuter: ((error: unknown) => void) | undefined
     const answer = new Promise<ResponseCapture>((resolve, reject) => {
       rejectOuter = reject
-      timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        reject(new OpsdeckError('PAGE_NOT_READY', `等不到匹配的应答（${timeoutMs}ms）`))
-      }, timeoutMs)
-      void this.waitForResponse(matcher).then(
+      // 登记即挂上处理函数：失败不会变成无人领取的异常，登记也不会晚于动作。
+      void this.waitForResponse(matcher, timeoutMs, controller.signal).then(
         (capture) => {
           if (settled) return
           settled = true
-          if (timer !== undefined) clearTimeout(timer)
           resolve(capture)
         },
         (error: unknown) => {
           if (settled) return
           settled = true
-          if (timer !== undefined) clearTimeout(timer)
           reject(error)
         },
       )
@@ -235,7 +241,8 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
       cancel: () => {
         if (settled) return
         settled = true
-        if (timer !== undefined) clearTimeout(timer)
+        // 中止底层等待：不给被取消的分支留悬空监听。
+        controller.abort()
         rejectOuter?.(new OpsdeckError('PAGE_NOT_READY', '应答等待已取消'))
       },
     }
@@ -260,19 +267,35 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
     void connection?.browser.close().catch(() => undefined)
   }
 
-  /** 等一条匹配的应答并把正文读回来。用 Playwright 的应答事件，不用 CDP 事件缓冲。 */
   /**
    * 等一条匹配的应答，并把它对应的请求体一起读回来。
    *
    * 运行记录要留提交报文：请求体只能从请求取，应答体只能从应答取。
-   * 两件事在同一个动作里发生，所以一起登记、一起等。
+   * 应答对象自己持有对应的请求，所以单等应答就够，不用再并行等一条独立的请求事件。
+   * 超时与取消走同一个信号，底层等待会随之中止，不留悬空监听。
    */
-  private async waitForResponse(matcher: ResponseMatcher): Promise<ResponseCapture> {
+  private async waitForResponse(
+    matcher: ResponseMatcher,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<ResponseCapture> {
     const connection = await this.connect()
-    const [response, request] = await Promise.all([
-      connection.page.waitForResponse((candidate) => matcher(candidate.url(), candidate.request().method())),
-      connection.page.waitForRequest((candidate) => matcher(candidate.url(), candidate.method())),
-    ])
+    let response: Response
+    try {
+      response = await connection.page.waitForResponse(
+        (candidate) => matcher(candidate.url(), candidate.request().method()),
+        { timeout: timeoutMs, signal },
+      )
+    } catch (error: unknown) {
+      if (error instanceof OpsdeckError) throw error
+      if (isWaitInterrupted(error)) {
+        throw new OpsdeckError(
+          'PAGE_NOT_READY',
+          signal.aborted ? '应答等待已取消' : `等不到匹配的应答（${timeoutMs}ms）`,
+        )
+      }
+      throw error
+    }
     let text = ''
     try {
       text = await response.text()
@@ -286,14 +309,15 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
     return {
       url: response.url(),
       status: response.status(),
-      requestBody: request.postData() ?? '',
+      requestBody: response.request().postData() ?? '',
       text,
     }
   }
 
   /** 每次动作前确认页面仍是本次会话绑定的那一页。 */
   private async assertPageIdentity(connection: Connection): Promise<void> {
-    const actual = await readTargetId(connection.context, connection.page)
+    // 复用常驻 CDP 会话：每次动作都建拆临时会话纯属往返。
+    const actual = await readSessionTargetId(connection.session)
     if (actual !== this.options.targetId) {
       throw new OpsdeckError(
         'PAGE_NOT_READY',
@@ -455,19 +479,41 @@ function describeCause(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function readTargetId(context: BrowserContext, page: Page): Promise<string | undefined> {
+/** 读某个常驻 CDP 会话所绑定页面的标签标识。读不到返回 undefined，不猜。 */
+async function readSessionTargetId(session: CDPSession): Promise<string | undefined> {
   try {
-    const session = await context.newCDPSession(page)
-    try {
-      const info = (await session.send('Target.getTargetInfo')) as {
-        readonly targetInfo?: { readonly targetId?: unknown }
-      }
-      const id = info.targetInfo?.targetId
-      return typeof id === 'string' ? id : undefined
-    } finally {
-      await session.detach().catch(() => undefined)
+    const info = (await session.send('Target.getTargetInfo')) as {
+      readonly targetInfo?: { readonly targetId?: unknown }
     }
+    const id = info.targetInfo?.targetId
+    return typeof id === 'string' ? id : undefined
   } catch {
     return undefined
   }
+}
+
+/** 遍历多页时找某一页的标签标识。只在这里建一条短期会话，用完即卸。 */
+async function readTargetId(context: BrowserContext, page: Page): Promise<string | undefined> {
+  let session: CDPSession | undefined
+  try {
+    session = await context.newCDPSession(page)
+    return await readSessionTargetId(session)
+  } catch {
+    return undefined
+  } finally {
+    await session?.detach().catch(() => undefined)
+  }
+}
+
+/** 等待被超时或信号中止打断。 */
+function isWaitInterrupted(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : ''
+  const message = error instanceof Error ? error.message : String(error)
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    message.includes('Timeout') ||
+    message.includes('aborted') ||
+    message.includes('Target closed')
+  )
 }

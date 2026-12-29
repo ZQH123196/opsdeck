@@ -28,12 +28,13 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 
 ## 4. 浏览器通道
 
-会话层内部由四个文件组成，各自只回答一个问题。
+会话层内部由五个文件组成，各自只回答一个问题。
 
 | 文件 | 回答什么 |
 |---|---|
 | `src/console/chrome.ts` | 浏览器在不在、是不是本账号的 profile、怎么启动、怎么关 |
 | `src/console/tabs.ts` | 标签页与窗口：开、关、还原、最小化 |
+| `src/console/browser-cdp.ts` | 调试端点级的一次性 CDP 命令怎么发：取连接地址、发命令 |
 | `src/console/playwright-channel.ts` | 怎么驱动一个页面 |
 | `src/console/mcp-embed.ts` | 怎么把 MCP 嵌进来并记录它的调用 |
 
@@ -41,7 +42,7 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 它们不 import 通道实现，也不 import Playwright。
 
 判据：`chrome.ts` 保留。它管启动、端口分配、profile 核对，与通道实现无关。
-它里面还有一处手写 CDP（关浏览器、读进程表），那是装配层动作。
+关浏览器、读进程表这类装配层手写 CDP 集中在 `browser-cdp.ts`，一次性连接用完即关。
 
 判据：通道必须能在最小化窗口里工作。
 实测事实：最小化后 rAF 降到每秒 2 帧但没停，点击照常成功。数据见

@@ -34,9 +34,12 @@
 | 简介 | `.desc-container .ql-editor` | 表单 `desc` |
 | 标签输入 | `input[placeholder="按回车键Enter创建标签"]` | 标签块文本集合 |
 | 标签块 | `.label-item-v2-container` | 同上 |
-| 创作声明 | `.statement-content li` | 组件 `selectedLabel` |
-| 分区面板 | `.select-controller` | 组件 `selected.name` |
-| 分区项 | `.drop-list-v2-item[title="<分区名>"]` | 同上 |
+| 创作声明组件 | `.statement-content .bcc-select` | 组件 `selectedLabel` |
+| 创作声明项 | `.statement-content li` | 同上 |
+| 分区组件 | `.video-human-type` | 组件 `selected.name` 与 `$props.value` |
+| 分区面板入口 | `.select-controller` | 点击后读 `.select-container` 组件 `$data.dropComp` |
+| 分区下拉组件 | `.select-container` | 组件 `$data.dropComp`（面板是否打开） |
+| 分区项 | `.drop-list-v2-item[title="<分区名>"]` | 组件 `selected.name` |
 | 可见范围 | `.vu-only-self .check-radio-v2-container` | 选项内 `.check-radio-v2-box-checked` 选中态；读不到为 `null`，不回退 record |
 | 封面空位 | `.cover-empty` | 封面块背景图地址 |
 | 封面块 | `.cover-slot .cover-img` | 同上 |
