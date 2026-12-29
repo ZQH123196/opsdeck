@@ -15,18 +15,20 @@
   control.json  # 本次控制文件：溯源信息
 ```
 
-- `kind`：`publish`、`edit`、`comment`、`reply`，与命令面四个写操作流程一一对应。
+- `kind`：`publish`、`edit`、`comment`、`reply`，与命令面四个写操作流程一一对应；`mcp` 用于 MCP 会话级控制文件。
 - `stamp`：北京时间 `YYYYMMDD-HHmmss` 加毫秒尾数，同一秒两次运行不互相覆盖。
-- `control.json` 与 `record.json` 同目录生成。`record.json` 新增两个字段：
+- `control.json` 与 `record.json` 同目录生成。`record.json` 新增字段：
   - `controlFile`：本次 `control.json` 的绝对路径。
   - `controlError`：控制文件生成失败时的原因；成功为 `null`。控制文件失败不阻断写操作，也不覆盖业务错误，`record.json` 照常落盘。
+  - 投稿/编辑等记录还带 `failedStage` 与 `mayHaveSiteSideEffect`，失败时标注阶段与是否可能已有站点副作用。
+- MCP 会话控制文件写在本次 `--work-dir` 下（缺省 `~/.opsdeck/mcp/serve/<stamp>/control.json`），与 `calls.jsonl` 同目录；`kind = "mcp"`，`params` 含 `account`、`workDir`、`readOnly`、`callsLogPath`、`failedStage`、`mayHaveSiteSideEffect`。
 - 命令的 `--json` 输出沿用运行记录对象，因此也会带 `controlFile`。
 
 覆盖范围：
 
 - 命令面四个写操作流程（`upload`、`edit`、`comment`、`reply`）都会落控制文件。
 - `comment --read` 复用 comment 流程，也落一份，`params.readOnly = true`。
-- 内嵌 MCP 灵活路径（`OPSDECK_MCP=1`）只有 MCP 调用日志，不落控制文件。见第 5 节。
+- 内嵌 MCP 灵活路径：命令内部的 `OPSDECK_MCP=1` 仍只在对应运行目录落调用日志；独立 `opsdeck mcp` 子命令会落会话级 `control.json`。
 
 ## 3. 格式（schemaVersion 1）
 
@@ -155,7 +157,7 @@
 
 | kind | 字段 |
 |---|---|
-| `publish` | 投稿配置摘要：`source`、`account`、`videos`、`cover`、`title`、`partition`、`declaration`、`tags`、`description`、`visibility`、`publishMode`、`scheduleAt` |
+| `publish` | 投稿配置摘要：`source`、`account`、`videos`、`cover`、`title`、`partition`、`declaration`、`tags`、`description`、`visibility`、`publishMode`、`scheduleAt`、`upstream` |
 | `edit` | `bvid`、`account`、`description`、`cover` |
 | `comment` | `bvid`、`account`、`text`、`readOnly`、`pin`、`pinMatch`、`deleteMatch` |
 | `reply` | `bvid`、`account`、`match`、`text` |

@@ -131,14 +131,22 @@ async function waitForLogin(
     },
   })
   if (outcome.status === 'matched') return outcome.value
-  throw new OpsdeckError('LOGIN_TIMEOUT', '等待登录超时。人没有在窗口里完成扫码。', 2)
+  throw new OpsdeckError('LOGIN_TIMEOUT', '等待登录超时。人没有在窗口里完成扫码。', 2, {
+    failedStage: 'login',
+    mayHaveSiteSideEffect: false,
+    hint: '重新运行 opsdeck login 并完成扫码；不要循环自动重试。',
+  })
 }
 
 /** 写操作前的守卫：没登录就别继续，直接退 2。 */
 export async function requireLogin(account: string): Promise<LoginReport> {
   const report = await checkLogin(account)
   if (!report.loggedIn) {
-    throw loginRequiredError(`账号 ${account} 的专用 Chrome 没有登录态。先运行：opsdeck login --account ${account}`)
+    throw loginRequiredError(`账号 ${account} 的专用 Chrome 没有登录态。先运行：opsdeck login --account ${account}`, {
+      failedStage: 'login',
+      mayHaveSiteSideEffect: false,
+      hint: `先由人运行 opsdeck login --account ${account} 完成登录，再重新执行当前命令。`,
+    })
   }
   return report
 }

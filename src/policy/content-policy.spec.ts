@@ -51,3 +51,20 @@ describe('自述文字拦下', () => {
     }
   })
 })
+
+describe('分场景词表', () => {
+  it('评论与回复最严：内容形态词也拦下', () => {
+    expect(checkPublicText('这是一本有声书', 'comment').allowed).toBe(false)
+  })
+
+  it('公开投稿允许描述内容形态，仍拦账号身份与运营词', () => {
+    expect(checkPublicText('丰饶之主 有声书 男声演播', 'public').allowed).toBe(true)
+    expect(checkPublicText('本账号计划更新', 'public').allowed).toBe(false)
+  })
+
+  it('仅自己可见测试稿允许测试进度，仍拦身份与承诺', () => {
+    expect(checkPublicText('制作中的测试稿件', 'self-test').allowed).toBe(true)
+    expect(checkPublicText('本账号制作中', 'self-test').allowed).toBe(false)
+    expect(checkPublicText('敬请期待后续', 'self-test').allowed).toBe(false)
+  })
+})

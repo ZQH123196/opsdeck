@@ -19,6 +19,7 @@ const CONFIG: PublishConfig = {
   visibility: 'self',
   publishMode: 'now',
   scheduleAt: null,
+  upstream: null,
 }
 
 describe('各写操作的控制文件输入', () => {
@@ -37,6 +38,7 @@ describe('各写操作的控制文件输入', () => {
       visibility: 'self',
       publishMode: 'now',
       scheduleAt: null,
+      upstream: null,
     })
     expect(input.sources).toEqual([
       { role: 'publish-config', path: '/tmp/example.toml' },

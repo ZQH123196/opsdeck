@@ -25,8 +25,10 @@ export function registerSessionCommands(program: Command): void {
       const report = await ensureLoggedIn(account, {
         timeoutMs: timeoutSeconds * 1_000,
         onLoginRequired: (handle) => {
-          printLine('专用 Chrome 未登录。窗口已还原，请在里面扫码登录。')
-          printLine(`profile：${handle.profileDir}`)
+          if (global.json !== true) {
+            printLine('专用 Chrome 未登录。窗口已还原，请在里面扫码登录。')
+            printLine(`profile：${handle.profileDir}`)
+          }
         },
       })
       if (global.json) {
@@ -111,14 +113,28 @@ export function registerSessionCommands(program: Command): void {
         add('登录态', false, error instanceof Error ? error.message : String(error))
       }
 
-      if (global.json) {
-        printJson(Object.fromEntries(rows.map(([name, status, detail]) => [name, { status, detail }])))
-      } else {
-        printLine(formatFields(rows.map(([name, status, detail]) => [name, `${status}  ${detail}`])))
-      }
       // 体检有失败项就是需要人工，退 2，不要让人以为一切正常。
-      if (rows.some(([, status]) => status === 'FAIL')) {
-        throw new OpsdeckError('HUMAN_REQUIRED', '体检有失败项，按上表处理。', 2)
+      const failed = rows.some(([, status]) => status === 'FAIL')
+      if (global.json) {
+        const checks = Object.fromEntries(rows.map(([name, status, detail]) => [name, { status, detail }]))
+        if (failed) {
+          throw new OpsdeckError('HUMAN_REQUIRED', '体检有失败项，按 details.checks 处理。', 2, {
+            failedStage: 'doctor',
+            mayHaveSiteSideEffect: false,
+            hint: '按体检失败项处理后重试。',
+            details: { checks },
+          })
+        }
+        printJson(checks)
+        return
+      }
+      printLine(formatFields(rows.map(([name, status, detail]) => [name, `${status}  ${detail}`])))
+      if (failed) {
+        throw new OpsdeckError('HUMAN_REQUIRED', '体检有失败项，按上表处理。', 2, {
+          failedStage: 'doctor',
+          mayHaveSiteSideEffect: false,
+          hint: '按体检失败项处理后重试。',
+        })
       }
     })
 }

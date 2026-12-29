@@ -7,7 +7,7 @@
 
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { OpsdeckError } from '../errors.js'
+import { isOpsdeckError, OpsdeckError, withErrorContext } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import type { ControlInput } from '../state/control-file.js'
@@ -122,50 +122,67 @@ export async function runComment(options: CommentOptions): Promise<CommentRecord
       ),
     run: async ({ channel, record }) => {
       const box = new CommentBox(channel)
-      await box.open(bvid)
-      await box.scrollToList()
-      record.before = await box.listTexts()
-      record.beforeCount = await box.count()
+      let currentStage = 'open'
+      let sideEffect = false
+      try {
+        await box.open(bvid)
+        await box.scrollToList()
+        record.before = await box.listTexts()
+        record.beforeCount = await box.count()
 
-      if (pinMatch !== undefined && (text === undefined || text.trim() === '')) {
-        await box.pin(pinMatch)
-        record.pinned = pinMatch
+        if (pinMatch !== undefined && (text === undefined || text.trim() === '')) {
+          currentStage = 'pin'
+          sideEffect = true
+          await box.pin(pinMatch)
+          record.pinned = pinMatch
+          await box.open(bvid)
+          await box.scrollToList()
+          record.after = await box.listTexts()
+          record.afterCount = await box.count()
+          return
+        }
+
+        if (deleteMatch !== undefined) {
+          currentStage = 'delete'
+          sideEffect = true
+          const result = await box.delete(deleteMatch)
+          record.deleted = result.deleted
+          record.after = await box.listTexts()
+          record.afterCount = await box.count()
+          return
+        }
+
+        if (readOnly) {
+          record.after = record.before
+          record.afterCount = record.beforeCount
+          return
+        }
+
+        if (text === undefined) {
+          throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
+        }
+        currentStage = 'comment-post'
+        sideEffect = true
+        record.posted = await box.post(text)
+        currentStage = 'post-check'
+        if (pin) {
+          await box.open(bvid)
+          await box.scrollToList()
+          const marker = firstLineOf(text)
+          await box.pin(marker)
+          record.pinned = marker
+        }
         await box.open(bvid)
         await box.scrollToList()
         record.after = await box.listTexts()
         record.afterCount = await box.count()
-        return
+      } catch (error) {
+        throw withErrorContext(error, {
+          failedStage: isOpsdeckError(error) && error.failedStage !== undefined ? error.failedStage : currentStage,
+          mayHaveSiteSideEffect:
+            isOpsdeckError(error) && error.mayHaveSiteSideEffect !== undefined ? error.mayHaveSiteSideEffect : sideEffect,
+        })
       }
-
-      if (deleteMatch !== undefined) {
-        const result = await box.delete(deleteMatch)
-        record.deleted = result.deleted
-        record.after = await box.listTexts()
-        record.afterCount = await box.count()
-        return
-      }
-
-      if (readOnly) {
-        record.after = record.before
-        record.afterCount = record.beforeCount
-        return
-      }
-
-      if (text === undefined) {
-        throw new OpsdeckError('CONFIG_INVALID', '发评论要给 --text。', 2)
-      }
-      record.posted = await box.post(text)
-      if (pin) {
-        await box.open(bvid)
-        await box.scrollToList()
-        const marker = firstLineOf(text)
-        await box.pin(marker)
-        record.pinned = marker
-      }
-      await box.open(bvid)
-      await box.scrollToList()
-      record.after = await box.listTexts()
-      record.afterCount = await box.count()
     },
   })
 }

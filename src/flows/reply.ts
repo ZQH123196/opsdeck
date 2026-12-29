@@ -6,7 +6,7 @@
 
 import { assertPublicTextAllowed } from '../policy/content-policy.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { OpsdeckError } from '../errors.js'
+import { isOpsdeckError, OpsdeckError, withErrorContext } from '../errors.js'
 import type { PostedComment } from '../page/comment-box.js'
 import { CommentBox, firstLineOf } from '../page/comment-box.js'
 import type { ControlInput } from '../state/control-file.js'
@@ -78,19 +78,32 @@ export async function runReply(options: ReplyOptions): Promise<ReplyRecord> {
     control: (chromeVersion) => replyControlInput({ bvid, account, match, text }, chromeVersion),
     run: async ({ channel, record }) => {
       const box = new CommentBox(channel)
-      await box.open(bvid)
-      await box.scrollToList()
-      record.before = await box.allTexts()
-      if (!record.before.some((row) => row.includes(match))) {
-        throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', `列表里没有正文含「${match}」的评论。`)
-      }
-      record.posted = await box.reply(match, text)
-      await box.open(bvid)
-      await box.scrollToList()
-      record.after = await box.allTexts()
-      record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
-      if (!record.appeared) {
-        throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')
+      let currentStage = 'open'
+      let sideEffect = false
+      try {
+        await box.open(bvid)
+        await box.scrollToList()
+        record.before = await box.allTexts()
+        if (!record.before.some((row) => row.includes(match))) {
+          throw new OpsdeckError('COMMENT_TARGET_NOT_FOUND', `列表里没有正文含「${match}」的评论。`)
+        }
+        currentStage = 'reply-post'
+        sideEffect = true
+        record.posted = await box.reply(match, text)
+        currentStage = 'post-check'
+        await box.open(bvid)
+        await box.scrollToList()
+        record.after = await box.allTexts()
+        record.appeared = record.after.some((row) => row.includes(firstLineOf(text)))
+        if (!record.appeared) {
+          throw new OpsdeckError('REPLY_POST_FAILED', '回复发出去之后没有在该评论下出现。')
+        }
+      } catch (error) {
+        throw withErrorContext(error, {
+          failedStage: isOpsdeckError(error) && error.failedStage !== undefined ? error.failedStage : currentStage,
+          mayHaveSiteSideEffect:
+            isOpsdeckError(error) && error.mayHaveSiteSideEffect !== undefined ? error.mayHaveSiteSideEffect : sideEffect,
+        })
       }
     },
   })

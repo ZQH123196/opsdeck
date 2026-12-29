@@ -64,6 +64,7 @@ function fullSnapshot(): Record<string, unknown> {
     declaration: '含AI生成内容',
     visibility: 'self',
     scheduledAt: null,
+    scheduleActive: false,
     scheduleText: '定时 2026-12-28 12:00',
     coverUrl: 'https://example.invalid/cover.jpg',
     videoFiles: ['demo.mp4'],
@@ -73,6 +74,171 @@ function fullSnapshot(): Record<string, unknown> {
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+let draftPresent = false
+let clickedDiscard = false
+
+interface TagHarness {
+  tags: string[]
+  events: string[]
+  fallbackOk: boolean
+  channel: ConsoleChannel
+}
+
+function makeTagHarness(initial: string[], fallbackOk = true): TagHarness {
+  const state: TagHarness = {
+    tags: [...initial],
+    events: [],
+    fallbackOk,
+    channel: null as unknown as ConsoleChannel,
+  }
+  const channel = {
+    evaluate: async (expression: string) => {
+      if (expression.includes('未提交的视频')) {
+        return { present: draftPresent, count: draftPresent ? 2 : null, text: draftPresent ? '本地浏览器存在 2 个未提交的视频' : '' }
+      }
+      if (expression.includes('安全验证')) return null
+      if (expression.includes('submittedPartition')) {
+        return {
+          title: '',
+          description: '',
+          tags: [...state.tags],
+          partition: null,
+          partitionId: null,
+          declaration: null,
+          visibility: null,
+          scheduledAt: null,
+          scheduleActive: false,
+          scheduleText: '',
+          coverUrl: null,
+          videoFiles: [],
+          submittedPartition: null,
+        }
+      }
+      const deleteMatch = /vm\.deleteTag\(("(?:[^"\\]|\\.)*")\)/.exec(expression)
+      if (deleteMatch !== null) {
+        const tag = JSON.parse(deleteMatch[1] ?? '""') as string
+        state.events.push(`delete:${tag}`)
+        state.tags = state.tags.filter((item) => item !== tag)
+        return true
+      }
+      const addMatch = /vm\.setCustomTag\(("(?:[^"\\]|\\.)*")\)/.exec(expression)
+      if (addMatch !== null) {
+        const tag = JSON.parse(addMatch[1] ?? '""') as string
+        state.events.push(`add:${tag}`)
+        if (!state.fallbackOk) return { ok: false, reason: 'setCustomTag 返回 false' }
+        if (!state.tags.includes(tag)) state.tags.push(tag)
+        return { ok: true }
+      }
+      return null
+    },
+    navigate: async () => {},
+    clickText: async (text: string) => {
+      if (text === '不用了' && draftPresent) {
+        clickedDiscard = true
+        draftPresent = false
+        return true
+      }
+      return true
+    },
+    click: async () => true,
+    setValue: async () => true,
+    pressKey: async () => {},
+    waitReady: async () => true,
+    close: () => {},
+  }
+  state.channel = channel as unknown as ConsoleChannel
+  return state
+}
+
+beforeEach(() => {
+  draftPresent = false
+  clickedDiscard = false
+})
+
+describe('setTags', () => {
+  it('先清理平台推荐标签，再添加配置标签，最后回读一致', async () => {
+    const harness = makeTagHarness(['推荐一', '推荐二'])
+    const page = new UploadPage(harness.channel)
+    await page.setTags(['配置A', '配置B'])
+    expect(harness.tags.sort()).toEqual(['配置B', '配置A'].sort())
+    const firstAdd = harness.events.findIndex((event) => event.startsWith('add:'))
+    const lastDeleteBeforeAdd = harness.events
+      .slice(0, firstAdd)
+      .filter((event) => event.startsWith('delete:'))
+    expect(lastDeleteBeforeAdd).toEqual(expect.arrayContaining(['delete:推荐一', 'delete:推荐二']))
+    expect(harness.events.slice(0, firstAdd).every((event) => event.startsWith('delete:'))).toBe(true)
+  })
+
+  it('setCustomTag 返回失败时显式报错，不静默吞掉', async () => {
+    const harness = makeTagHarness(['推荐一'], false)
+    const page = new UploadPage(harness.channel)
+    let caught: unknown
+    try {
+      await page.setTags(['配置A'])
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(OpsdeckError)
+    expect(caught).toMatchObject({ code: 'FIELD_WRITE_FAILED', exitCode: 1 })
+    expect((caught as Error).message).toMatch(/setCustomTag 返回 false/)
+  })
+})
+
+describe('UploadPage.open 草稿弹窗策略', () => {
+  it('默认 abort：探测到本地未提交视频时退 2 并给出可操作提示', async () => {
+    draftPresent = true
+    const harness = makeTagHarness([])
+    let caught: unknown
+    try {
+      await UploadPage.open(harness.channel)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(OpsdeckError)
+    expect(caught).toMatchObject({
+      code: 'HUMAN_REQUIRED',
+      exitCode: 2,
+      failedStage: 'open',
+      mayHaveSiteSideEffect: false,
+    })
+    expect((caught as Error).message).toMatch(/未提交的视频/)
+    expect((caught as OpsdeckError).hint).toMatch(/--draft-policy discard/)
+    expect(clickedDiscard).toBe(false)
+  })
+
+  it('显式 discard：点「不用了」清空草稿后继续', async () => {
+    draftPresent = true
+    const harness = makeTagHarness([])
+    const page = await UploadPage.open(harness.channel, { draftPolicy: 'discard' })
+    expect(page).toBeInstanceOf(UploadPage)
+    expect(clickedDiscard).toBe(true)
+    expect(draftPresent).toBe(false)
+  })
+})
+
+
+describe('UploadPage.waitSubmitResult 未确认', () => {
+  it('超时退 2，标明 submit 阶段与可能有站点副作用，提示先核对不要重投', async () => {
+    const harness = makeTagHarness([])
+    const page = new UploadPage(harness.channel)
+    let caught: unknown
+    try {
+      await page.waitSubmitResult(0)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(OpsdeckError)
+    expect(caught).toMatchObject({
+      code: 'PUBLISH_UNCONFIRMED',
+      exitCode: 2,
+      failedStage: 'submit',
+      mayHaveSiteSideEffect: true,
+    })
+    expect((caught as OpsdeckError).hint).toMatch(/核对/)
+    expect((caught as OpsdeckError).hint).toMatch(/不要直接重投/)
+  })
 })
 
 describe('投稿页快照', () => {
@@ -111,6 +277,7 @@ describe('投稿页快照', () => {
       declaration: null,
       visibility: null,
       scheduledAt: null,
+      scheduleActive: null,
       scheduleText: '',
       coverUrl: null,
       videoFiles: [],

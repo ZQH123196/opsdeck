@@ -20,7 +20,7 @@
 |---|---|---|
 | 原生输入框 | 标题 | 原生 setter 加 input 事件 |
 | 富文本编辑器 | 简介 | 聚焦后全选，再走 CDP 插入文本 |
-| 自定义组件 | 标签 | 键盘回车，失败改调组件方法 |
+| 自定义组件 | 标签 | 先清理推荐标签，再键盘回车添加；失败改调 `setCustomTag` 并检查结果 |
 | 自绘控件 | 创作声明、分区、可见范围 | 点节点，或直接改组件状态 |
 | 弹窗向导 | 封面 | 选图、裁 4:3、同步 16:9，点两次「完成」 |
 | 表单字段 | 定时 | 打开开关，写表单的秒级时间戳 |
@@ -33,6 +33,7 @@
 | 标题 | `input[placeholder="请输入稿件标题"]` | 表单 `title` |
 | 简介 | `.desc-container .ql-editor` | 表单 `desc` |
 | 标签输入 | `input[placeholder="按回车键Enter创建标签"]` | 标签块文本集合 |
+| 草稿弹窗 | `.entrance-tip`（文案「本地浏览器存在 N 个未提交的视频」） | 显式探测；默认停止退 2 |
 | 标签块 | `.label-item-v2-container` | 同上 |
 | 创作声明组件 | `.statement-content .bcc-select` | 组件 `selectedLabel` |
 | 创作声明项 | `.statement-content li` | 同上 |
@@ -44,7 +45,7 @@
 | 封面空位 | `.cover-empty` | 封面块背景图地址 |
 | 封面块 | `.cover-slot .cover-img` | 同上 |
 | 封面弹窗输入 | `.cover-editor input[type=file][accept*="image"]` | 弹窗关闭且封面地址变化 |
-| 定时开关 | `.time-switch-wrp .switch-container` | 类名含 `active` |
+| 定时开关 | `.time-switch-wrp .switch-container` | 类名含 `active`；快照字段 `scheduleActive` |
 | 定时区域 | `.time-container` | 区域文本含目标时间 |
 | 提交按钮 | `.submit-add` | 成功文案或表单消失 |
 
@@ -58,7 +59,13 @@
 4. 可见范围只读 `.vu-only-self .check-radio-v2-container` 内选中态：对应选项里有 `.check-radio-v2-box-checked`。两个选项都读不到时返回 `null` 并让流程失败；`$data.record` 数组在投稿页可能是 `video-entrance` 的本地草稿队列，不用于可见范围判据。
 5. `$data.record` 的最后一个元素可作稿件记录兜底读 `videoFiles` 与 `submittedPartition`。编辑页上该数组可能仍是无关草稿，字段缺失时如实为 `null` 或空。
 
-读之前必须先判字段类型。
+读之前必须先判字段类型。快照字段 `scheduleActive` 用于提交前核对定时开关与 `publishMode` 一致；`coverUrl` 非空也必须在提交前核对。
+
+### 2.3 草稿弹窗与标签顺序
+
+1. 打开投稿页后显式探测 `.entrance-tip` 中的「本地浏览器存在 N 个未提交的视频」。默认策略 `abort` 直接退 2；只有显式 `--draft-policy discard` 才点「不用了」清空本地草稿并复核弹窗消失。
+2. 标签先调用 `dropTags([])` 清理平台自动灌入的推荐标签，再逐个添加配置标签；最后按配置白名单清理新增推荐项。
+3. 键盘路径失败时调用组件 `setCustomTag`，必须检查返回值与调用后回读；找不到方法、返回 `false` 或抛错都显式报 `FIELD_WRITE_FAILED`，不静默跳过。
 
 ## 3. 评论区
 

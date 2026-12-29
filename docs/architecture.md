@@ -58,6 +58,8 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 | `docs/refs/bilibili/` | 站点实测事实 |
 | `docs/content-policy.md` | 公开文字硬约束 |
 | `docs/control-file.md` | 写操作本地控制文件：落点、字段、上游溯源与脱敏口径 |
+| `docs/cover-verification.md` | 独立封面核验规则、命令与留痕 |
+| `docs/queue-and-ledger.md` | 防重账本、排期队列与 Orca 定时触发范式 |
 | `docs/refs/playwright/` | Playwright 与 MCP 的地址、锁定版本、反节流开关 |
 | `docs/adr/0001-playwright-browser-channel.md` | 通道为什么换成 Playwright |
 | `docs/adr/0002-embed-playwright-mcp.md` | MCP 为什么嵌入、记录怎么接 |

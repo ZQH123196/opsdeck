@@ -28,12 +28,14 @@ agent 调用命令面完成动作，人可以直接用命令或 TUI。
 |---|---|
 | 专用 Chrome 会话 | 可用 |
 | 浏览器通道：Playwright over CDP，最小化窗口可用 | 可用；单测与 typecheck 绿，真机未验证 |
-| 内嵌 Playwright MCP（`OPSDECK_MCP=1`），`mcp` 子命令走 stdio | 可用；真机验证过工具调用与记录 |
+| 内嵌 Playwright MCP（`OPSDECK_MCP=1`），`mcp` 子命令走 stdio | 可用；支持 `--read-only`、会话级 `control.json`，未登录快速退 2 |
 | 投稿（按配置，含封面与定时） | 可用 |
 | 编辑（简介、封面） | 可用 |
 | 评论（发、读、置顶、删除、回复） | 可用 |
 | 只读采集（作品、评论、账号） | 可用 |
-| 封面核验 | 需求已记录，待实现；当前由运营人员按 `docs/cover-verification.md` 人工核验 |
+| trans_app 定稿适配（`prepare`） | 可用；读取 `publish-meta.json` 生成含 `[upstream]` 的 `publish.toml` |
+| 防重账本与定时排期队列（`ledger` / `queue`） | 可用；按源视频 sha256 + 账号 + 平台防重，退 2 自动暂停队列 |
+| 封面核验 | 可用：`verify-cover` 与 `upload` / `edit --cover` / `prepare` / `queue add` 前置拦截；画面项仍由运营人员目检 |
 | TUI | 可用 |
 
 实测记录与站点事实见 [docs/refs/bilibili/site-facts.md](docs/refs/bilibili/site-facts.md)。
@@ -49,8 +51,14 @@ pnpm dev login
 # 2. 体检
 pnpm dev doctor
 
-# 3. 预演一次投稿（只校验配置；先把 example.toml 里的路径与时间改成自己的）
+# 3. 核验封面并预演投稿（只做前置校验；先把 example.toml 改成自己的）
+pnpm dev verify-cover /path/to/image-gen/书名/cover_zh-Hans_titled.png
 pnpm dev upload profiles/example.toml --dry-run
+
+# 3.1 从 trans_app 定稿产物生成 publish.toml，再批量入队
+pnpm dev prepare /path/to/final_书名.mp4 --out /path/to/publish.toml
+pnpm dev queue add /path/to/publish.toml
+pnpm dev queue run --dry-run
 
 # 4. 真投一次
 pnpm dev upload profiles/example.toml
@@ -65,7 +73,7 @@ pnpm dev stats
 pnpm dev tui
 
 # 6. 给 agent 用：把内嵌 MCP 挂到 stdio（agent 侧当 MCP 服务端挂载）
-OPSDECK_MCP=1 pnpm dev mcp
+OPSDECK_MCP=1 pnpm dev mcp [--read-only]
 ```
 
 状态目录默认在 `~/.opsdeck/`，可用 `OPSDECK_HOME` 覆盖。每次写操作在 `runs/<kind>/<stamp>/` 下落一份运行记录 `record.json`，并在同目录落一份不上传的本地控制文件 `control.json`（opsdeck commit、环境、参数与源产物摘要，见 [docs/control-file.md](docs/control-file.md)）。
@@ -95,10 +103,11 @@ OPSDECK_MCP=1 pnpm dev mcp
 WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连到该端口的人可以完全控制这个专用 Chrome 的 profile。
 工具不导出 cookie、不写凭据文件，运行记录里的签名参数落盘前已脱敏；但端口暴露本身要由使用者自己控制。
 
-## 公开文字策略
+## 文字策略与前置拦截
 
 评论与回复只谈作品本身，不透露账号身份、运营计划、制作进度与承诺。
-这条是硬约束，代码里拦截，见 [docs/content-policy.md](docs/content-policy.md)。
+公开投稿与仅自己可见测试稿使用分场景词表；投稿、编辑、入队前同时执行文字、封面与防重检查。
+见 [docs/content-policy.md](docs/content-policy.md)、[docs/cover-verification.md](docs/cover-verification.md)、[docs/queue-and-ledger.md](docs/queue-and-ledger.md)。
 
 ## 非目标
 
@@ -124,6 +133,8 @@ WSL 下 CDP 只能监听 `0.0.0.0`，且没有认证。同一台机器上能连�
 - [命令面](docs/cli.md)
 - [投稿配置](docs/publish-config.md)
 - [独立封面核验](docs/cover-verification.md)
+- [防重账本与定时排期队列](docs/queue-and-ledger.md)
+- [公开文字策略](docs/content-policy.md)
 - [B 站投稿标准操作规程](docs/refs/bilibili/upload-sop.md)
 - [页面模型](docs/page-model.md)
 

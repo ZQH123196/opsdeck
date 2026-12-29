@@ -10,6 +10,7 @@ import { fieldWriteError } from '../errors.js'
 import { pollUntil, sleep } from '../util/poll.js'
 
 import { DESCRIPTION_EDITOR, EDIT_PAGE_URL_TEMPLATE, TITLE_INPUT } from './selectors.js'
+import { assertNoHumanIntervention } from './human-intervention.js'
 import { UploadPage } from './upload-page.js'
 
 const JS_EDIT_READY = `(() => {
@@ -30,7 +31,10 @@ export async function openEditPage(
   const outcome = await pollUntil({
     timeoutMs,
     intervalMs: 1_000,
-    check: async () => ((await channel.evaluate(JS_EDIT_READY)) === true ? true : undefined),
+    check: async () => {
+      await assertNoHumanIntervention(channel, 'open-edit', false)
+      return (await channel.evaluate(JS_EDIT_READY)) === true ? true : undefined
+    },
   })
   if (outcome.status === 'timeout') {
     throw fieldWriteError('作品编辑页没有加载出来。')

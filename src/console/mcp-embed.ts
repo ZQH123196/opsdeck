@@ -1,7 +1,7 @@
 import { mkdir, appendFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { createConnection } from '@playwright/mcp'
-import { Server } from '@modelcontextprotocol/sdk/server'
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -9,6 +9,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import type { BrowserContext } from 'playwright'
 import { buildMcpCallRecord, toJsonLine } from './mcp-call-log.js'
+import { filterReadOnlyTools, isToolAllowedInReadOnly, readOnlyRejectionText } from './mcp-read-only.js'
 
 /**
  * 把 Playwright MCP 嵌进本进程。
@@ -83,6 +84,8 @@ export interface EmbeddedMcpOptions {
   readonly callLogPath: string
   /** 自动命名产物（截图等）的落盘目录。 */
   readonly outputDir: string
+  /** 只读模式：只放行只读工具，其余调用直接拒绝并记录。 */
+  readonly readOnly?: boolean
 }
 
 export interface EmbeddedMcp {
@@ -110,12 +113,23 @@ export async function createEmbeddedMcp(options: EmbeddedMcpOptions): Promise<Em
   const handlers = readRequestHandlers(inner)
   await mkdir(dirname(options.callLogPath), { recursive: true })
 
+  const readOnly = options.readOnly === true
   const server = new Server(
     { name: 'opsdeck-mcp', version: '0.0.0' },
     { capabilities: { tools: { listChanged: true } } },
   )
   server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
     const result = await handlers.listTools(request, extra)
+    if (!readOnly) {
+      return result as Awaited<ReturnType<Parameters<typeof server.setRequestHandler<typeof ListToolsRequestSchema>>[1]>>
+    }
+    if (result !== null && typeof result === 'object' && Array.isArray((result as { tools?: unknown }).tools)) {
+      const typed = result as { tools: Array<{ readonly name?: unknown }> }
+      return {
+        ...(result as Record<string, unknown>),
+        tools: filterReadOnlyTools(typed.tools),
+      } as Awaited<ReturnType<Parameters<typeof server.setRequestHandler<typeof ListToolsRequestSchema>>[1]>>
+    }
     return result as Awaited<ReturnType<Parameters<typeof server.setRequestHandler<typeof ListToolsRequestSchema>>[1]>>
   })
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -124,6 +138,15 @@ export async function createEmbeddedMcp(options: EmbeddedMcpOptions): Promise<Em
     let outcome: unknown
     let succeeded = false
     try {
+      if (readOnly && !isToolAllowedInReadOnly(typed.params.name)) {
+        const rejected = {
+          isError: true,
+          content: [{ type: 'text' as const, text: readOnlyRejectionText(typed.params.name) }],
+        }
+        outcome = rejected
+        succeeded = false
+        return rejected as Awaited<ReturnType<Parameters<typeof server.setRequestHandler<typeof CallToolRequestSchema>>[1]>>
+      }
       const result = (await handlers.callTool(request, extra)) as { readonly isError?: boolean }
       outcome = result
       succeeded = result.isError !== true

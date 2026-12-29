@@ -45,6 +45,7 @@ export interface Tab {
 /** 开页时可选挂上内嵌 MCP。给了目录才挂：MCP 的调用记录与自动命名产物落这里。 */
 export interface OpenTabOptions {
   readonly mcpLogDir?: string
+  readonly mcpReadOnly?: boolean
 }
 
 /**
@@ -122,6 +123,7 @@ async function finishTab(
       contextProvider: async () => await channel.context(),
       callLogPath: join(options.mcpLogDir, 'calls.jsonl'),
       outputDir: options.mcpLogDir,
+      ...(options.mcpReadOnly === undefined ? {} : { readOnly: options.mcpReadOnly }),
     })
   }
   return {

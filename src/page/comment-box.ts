@@ -13,6 +13,7 @@
 import type { ConsoleChannel, PagePoint, ResponseWaiter } from '../console/ports.js'
 import { OpsdeckError } from '../errors.js'
 import { pollUntil, sleep } from '../util/poll.js'
+import { assertNoHumanIntervention } from './human-intervention.js'
 
 const VIDEO_URL = 'https://www.bilibili.com/video/'
 
@@ -285,7 +286,10 @@ export class CommentBox {
     const outcome = await pollUntil({
       timeoutMs,
       intervalMs: 1_000,
-      check: async () => ((await this.channel.evaluate(JS_READY)) === true ? true : undefined),
+      check: async () => {
+        await assertNoHumanIntervention(this.channel, 'comment-open', false)
+        return (await this.channel.evaluate(JS_READY)) === true ? true : undefined
+      },
     })
     if (outcome.status === 'timeout') {
       throw new OpsdeckError('PAGE_NOT_READY', '评论区没有加载出来。')
@@ -444,7 +448,11 @@ export class CommentBox {
   private toPostedComment(answer: Record<string, unknown>, text: string): PostedComment {
     const data = (answer['data'] ?? {}) as Record<string, unknown>
     if (data['need_captcha'] === true) {
-      throw new OpsdeckError('HUMAN_REQUIRED', '站点要求验证码，评论没有真正发出。需要人工在浏览器里处理。', 2)
+      throw new OpsdeckError('HUMAN_REQUIRED', '站点要求验证码，评论没有真正发出。需要人工在浏览器里处理。', 2, {
+        failedStage: 'comment-post',
+        mayHaveSiteSideEffect: false,
+        hint: '由人在专用 Chrome 完成验证码后再决定是否重试；不要自动循环重试。',
+      })
     }
     return {
       ok: true,

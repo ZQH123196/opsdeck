@@ -10,7 +10,7 @@
  */
 
 import type { ConsoleChannel } from '../console/ports.js'
-import { fieldWriteError, OpsdeckError, pageNotReadyError } from '../errors.js'
+import { fieldWriteError, humanRequiredError, OpsdeckError, pageNotReadyError } from '../errors.js'
 import { pollUntil, sleep } from '../util/poll.js'
 
 import {
@@ -38,6 +38,7 @@ import {
   VISIBILITY_LABELS,
 } from './selectors.js'
 import { formatEpochSeconds } from '../util/time.js'
+import { assertNoHumanIntervention } from './human-intervention.js'
 
 const JS_FIND_FORM = `
   const form = [...document.querySelectorAll('*')].map(e => e.__vue__)
@@ -66,6 +67,8 @@ const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION
   const coverStyle = cover ? (cover.style.backgroundImage || '') : '';
   const coverMatch = coverStyle.match(/url\\("?([^")]+)"?\\)/);
   const schedule = document.querySelector('${SCHEDULE_SECTION}');
+  const scheduleSwitch = document.querySelector(${JSON.stringify(SCHEDULE_SWITCH)});
+  const scheduleActive = scheduleSwitch ? String(scheduleSwitch.className).includes('active') : null;
   const isChecked = (label) => [...document.querySelectorAll('${VISIBILITY_CONTAINER}')].some(el =>
     (el.innerText || '').trim().startsWith(label) && el.querySelector('${VISIBILITY_CHECKED}') !== null);
   const domVisibility = isChecked(${JSON.stringify(VISIBILITY_LABELS.self)}) ? 'self'
@@ -80,6 +83,7 @@ const JS_SNAPSHOT = `(() => {${JS_FIND_FORM}${JS_FIND_RECORD}${JS_FIND_PARTITION
     declaration: statementVm ? statementVm.selectedLabel || null : null,
     visibility: domVisibility,
     scheduledAt: form.dtime ? new Date(form.dtime * 1000).toISOString() : null,
+    scheduleActive,
     scheduleText: schedule ? schedule.innerText.replace(/\\s+/g, ' ').slice(0, 80) : '',
     coverUrl: coverMatch ? coverMatch[1] : null,
     videoFiles: record && Array.isArray(record.videos)
@@ -117,6 +121,15 @@ const JS_TAG_INPUT_VM = `
     .find(item => item && item.$options && item.$options.name === 'TagInput');
 `
 
+const JS_DETECT_DRAFT_DIALOG = `(() => {
+  const tips = [...document.querySelectorAll('.entrance-tip')];
+  const tip = tips.find(el => (el.innerText || '').includes('未提交的视频'));
+  if (!tip) return { present: false, count: null, text: '' };
+  const text = (tip.innerText || '').replace(/\\s+/g, ' ').trim();
+  const match = text.match(/本地浏览器存在\\s*(\\d+)\\s*个未提交的视频/);
+  return { present: true, count: match ? Number(match[1]) : null, text: text.slice(0, 200) };
+})()`
+
 const JS_OPEN_PARTITION_PANEL = `(() => {
   const vm = document.querySelector('${PARTITION_DROPDOWN}');
   if (!vm || !vm.__vue__) return null;
@@ -128,6 +141,18 @@ const JS_COVER_EDITOR_OPEN = `(() => {
   return Boolean(el && el.getBoundingClientRect().height > 0);
 })()`
 
+export interface DraftDialogState {
+  present: boolean
+  count: number | null
+  text: string
+}
+
+export type DraftPolicy = 'abort' | 'discard'
+
+export interface UploadPageOpenOptions {
+  draftPolicy?: DraftPolicy
+}
+
 export interface FormSnapshot {
   title: string
   description: string
@@ -137,6 +162,7 @@ export interface FormSnapshot {
   declaration: string | null
   visibility: 'public' | 'self' | null
   scheduledAt: string | null
+  scheduleActive: boolean | null
   scheduleText: string
   coverUrl: string | null
   videoFiles: string[]
@@ -175,13 +201,59 @@ export class UploadPage {
     this.channel = channel
   }
 
-  /** 打开投稿页。页面上可能弹一个提示，关掉再继续。 */
-  static async open(channel: ConsoleChannel): Promise<UploadPage> {
+  /** 探测本地未提交视频草稿弹窗。只读现场，不做选择。 */
+  async draftDialog(): Promise<DraftDialogState> {
+    const raw = await this.channel.evaluate(JS_DETECT_DRAFT_DIALOG)
+    const data = (raw ?? {}) as Record<string, unknown>
+    return {
+      present: data['present'] === true,
+      count: typeof data['count'] === 'number' ? data['count'] : null,
+      text: readString(data['text']),
+    }
+  }
+
+  /**
+   * 打开投稿页。显式探测「本地浏览器存在 N 个未提交的视频」草稿弹窗。
+   * 默认策略 abort：停下来要人工确认；策略 discard 需调用方显式选择。
+   */
+  static async open(channel: ConsoleChannel, options: UploadPageOpenOptions = {}): Promise<UploadPage> {
     const page = new UploadPage(channel)
     await channel.navigate(UPLOAD_PAGE_URL)
     await sleep(2_500)
     await channel.clickText('知道了')
     await sleep(500)
+    const draft = await page.draftDialog()
+    if (draft.present) {
+      const policy = options.draftPolicy ?? 'abort'
+      if (policy === 'discard') {
+        if (!(await channel.clickText('不用了'))) {
+          throw humanRequiredError(`检测到本地未提交草稿弹窗，但点不到「不用了」：${draft.text}`, {
+            failedStage: 'open',
+            mayHaveSiteSideEffect: false,
+            hint: '人工在专用 Chrome 处理本地草稿弹窗后重试。',
+          })
+        }
+        await sleep(1_000)
+        const after = await page.draftDialog()
+        if (after.present) {
+          throw humanRequiredError(`点了「不用了」后草稿弹窗仍在：${after.text}`, {
+            failedStage: 'open',
+            mayHaveSiteSideEffect: false,
+            hint: '人工在专用 Chrome 处理本地草稿弹窗后重试。',
+          })
+        }
+      } else {
+        throw humanRequiredError(
+          `投稿页弹出本地未提交草稿提示：${draft.text || `本地浏览器存在 ${draft.count ?? '若干'} 个未提交的视频`}`,
+          {
+            failedStage: 'open',
+            mayHaveSiteSideEffect: false,
+            hint: '先确认草稿来源；确认都是旧测试稿后可显式加 --draft-policy discard 清空，或在专用 Chrome 里人工处理。',
+          },
+        )
+      }
+    }
+    await assertNoHumanIntervention(channel, 'open', false)
     return page
   }
 
@@ -201,6 +273,7 @@ export class UploadPage {
       declaration: readNullableString(data['declaration']),
       visibility: visibility === 'self' || visibility === 'public' ? visibility : null,
       scheduledAt: readNullableString(data['scheduledAt']),
+      scheduleActive: typeof data['scheduleActive'] === 'boolean' ? data['scheduleActive'] : null,
       scheduleText: readString(data['scheduleText']),
       coverUrl: readNullableString(data['coverUrl']),
       videoFiles: readStringArray(data['videoFiles']),
@@ -256,9 +329,12 @@ export class UploadPage {
    * 键盘添加不保证一次到位，每个标签都要回读确认。
    */
   async setTags(tags: string[]): Promise<void> {
+    // 平台会自动灌入推荐标签：先清掉全部已有标签，再逐个添加配置标签。
+    await this.dropTags([])
     for (const tag of tags) {
       await this.addTag(tag)
     }
+    // 添加过程中若平台又补推荐标签，最后再按配置白名单清一次。
     await this.dropTags(tags)
     const state = await this.snapshot()
     const expected = [...tags].sort()
@@ -285,15 +361,29 @@ export class UploadPage {
     const state = await this.snapshot()
     if (state.tags.includes(tag)) return
     // 键盘路径没成，改走组件自己的添加方法。
-    await this.channel.evaluate(`(() => {${JS_TAG_INPUT_VM}
-  if (!vm || typeof vm.setCustomTag !== 'function') return false;
-  vm.setCustomTag(${JSON.stringify(tag)});
-  return true;
+    const applied = await this.channel.evaluate(`(() => {
+  const vueNodes = [...document.querySelectorAll('*')].map(el => el.__vue__).filter(Boolean);
+  const vm = vueNodes.find(item => typeof item.setCustomTag === 'function')
+    || vueNodes.find(item => item.$options && item.$options.name === 'TagInput');
+  if (!vm || typeof vm.setCustomTag !== 'function') {
+    return { ok: false, reason: '找不到可用的 setCustomTag 组件方法' };
+  }
+  try {
+    const returned = vm.setCustomTag(${JSON.stringify(tag)});
+    if (returned === false) return { ok: false, reason: 'setCustomTag 返回 false' };
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: 'setCustomTag 抛错：' + (error && error.message ? error.message : String(error)) };
+  }
 })()`)
+    const outcome = (applied ?? {}) as Record<string, unknown>
+    if (outcome['ok'] !== true) {
+      throw fieldWriteError(`标签「${tag}」没写进去：${readString(outcome['reason']) || 'setCustomTag 调用失败'}`)
+    }
     await sleep(1_000)
     const after = await this.snapshot()
     if (!after.tags.includes(tag)) {
-      throw fieldWriteError(`标签「${tag}」没写进去。当前 ${after.tags.join(',')}`)
+      throw fieldWriteError(`标签「${tag}」已调用 setCustomTag 但回读不到。当前 ${after.tags.join(',')}`)
     }
   }
 
@@ -604,7 +694,11 @@ export class UploadPage {
         }
         samples.push(sample)
         onSample?.(sample)
-        return status.done >= expected ? status : undefined
+        if (status.done >= expected) return status
+        if (samples.length % 5 === 0) {
+          await assertNoHumanIntervention(this.channel, 'upload', true)
+        }
+        return undefined
       },
     })
     if (outcome.status === 'timeout') {
@@ -635,10 +729,15 @@ export class UploadPage {
    */
   async waitSubmitResult(timeoutMs = 120_000): Promise<SubmitResult> {
     const markers = ['恭喜你上传第一个稿件', '投稿成功', '投递成功', '再投一个']
+    // 等待时长非正时按立即超时处理：与轮询的 timeout 分支给同一个错误。
+    if (timeoutMs <= 0) {
+      throw submitUnconfirmedError()
+    }
     const outcome = await pollUntil<SubmitResult>({
       timeoutMs,
       intervalMs: 2_000,
       check: async () => {
+        await assertNoHumanIntervention(this.channel, 'submit', true)
         const raw = await this.channel.evaluate(`(() => {
   const text = document.body.innerText;
   const markers = ${JSON.stringify(markers)};
@@ -664,13 +763,21 @@ export class UploadPage {
       },
     })
     if (outcome.status === 'timeout') {
-      throw new OpsdeckError('PUBLISH_UNCONFIRMED', '提交后没有等到结果。')
+      throw submitUnconfirmedError()
     }
     return outcome.value
   }
 }
 
 export { UPLOAD_PAGE_URL, PARTITION_ITEMS }
+
+function submitUnconfirmedError(): OpsdeckError {
+  return new OpsdeckError('PUBLISH_UNCONFIRMED', '提交后没有等到结果。', 2, {
+    failedStage: 'submit',
+    mayHaveSiteSideEffect: true,
+    hint: '提交请求可能已经发出。先到创作中心核对是否已生成作品，不要直接重投。',
+  })
+}
 
 function round(value: number): number {
   return Math.round(value * 100) / 100

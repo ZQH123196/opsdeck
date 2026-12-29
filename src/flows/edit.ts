@@ -6,16 +6,19 @@
 
 import { stageFileForBrowser } from '../console/staging.js'
 import { DEFAULT_ACCOUNT } from '../config/account.js'
-import { OpsdeckError } from '../errors.js'
+import { assertCoverVerified, type CoverVerificationResult } from '../cover/verify-cover.js'
+import { isOpsdeckError, OpsdeckError, withErrorContext } from '../errors.js'
 import { openEditPage } from '../page/edit-page.js'
 import { ARCHIVE_MANAGER_URL } from '../page/selectors.js'
 import type { FormSnapshot } from '../page/upload-page.js'
+import { assertPublishTextAllowed } from '../policy/content-policy.js'
 import type { ArchiveRow } from '../read/archives.js'
 import { readArchives } from '../read/archives.js'
 import type { ControlInput } from '../state/control-file.js'
 import type { RunRecord } from '../state/run-record.js'
 import { sleep } from '../util/poll.js'
 
+import { scenarioForVisibility } from './preflight.js'
 import { runWriteFlow, secondsSince, type WriteFlowDeps } from './write-flow.js'
 
 export interface EditStep {
@@ -26,6 +29,9 @@ export interface EditStep {
 export interface EditRecord extends RunRecord {
   bvid: string
   aid: number | null
+  failedStage: string | null
+  mayHaveSiteSideEffect: boolean
+  coverVerification: CoverVerificationResult | null
   steps: EditStep[]
   archiveBefore: ArchiveRow | null
   archiveAfter: ArchiveRow | null
@@ -52,6 +58,18 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
   if (description === undefined && cover === undefined) {
     throw new OpsdeckError('CONFIG_INVALID', '简介与封面至少要改一项。', 2)
   }
+  // 动浏览器前的硬拦截：文字先按最宽松的自见词表检查，封面先独立核验。
+  if (description !== undefined) {
+    assertPublishTextAllowed(description, 'self-test', '简介')
+  }
+  let coverVerification: CoverVerificationResult | null = null
+  if (cover !== undefined) {
+    try {
+      coverVerification = assertCoverVerified(cover)
+    } catch (error) {
+      throw withErrorContext(error, { failedStage: 'preflight', mayHaveSiteSideEffect: false })
+    }
+  }
   return await runWriteFlow<EditRecord>({
     kind: 'edit',
     account,
@@ -65,6 +83,9 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
       ok: false,
       bvid,
       aid: null,
+      failedStage: null,
+      mayHaveSiteSideEffect: false,
+      coverVerification,
       steps: [],
       archiveBefore: null,
       archiveAfter: null,
@@ -80,52 +101,77 @@ export async function runEdit(options: EditOptions): Promise<EditRecord> {
         chromeVersion,
       ),
     run: async ({ channel, record }) => {
-      await channel.navigate(ARCHIVE_MANAGER_URL, 45_000)
-      await sleep(4_000)
-      const rows = await readArchives(channel, { navigate: false })
-      const target = rows.find((row) => row.bvid === bvid) ?? null
-      if (target === null) {
-        throw new OpsdeckError('READ_FAILED', `作品列表里没有 ${bvid}。`)
-      }
-      record.archiveBefore = target
-      record.aid = target.aid
-      if (target.aid === null) {
-        throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 没有 aid，无法打开编辑页。`)
-      }
+      let currentStage = 'open-archive'
+      let sideEffect = false
+      try {
+        await channel.navigate(ARCHIVE_MANAGER_URL, 45_000)
+        await sleep(4_000)
+        const rows = await readArchives(channel, { navigate: false })
+        const target = rows.find((row) => row.bvid === bvid) ?? null
+        if (target === null) {
+          throw new OpsdeckError('READ_FAILED', `作品列表里没有 ${bvid}。`)
+        }
+        record.archiveBefore = target
+        record.aid = target.aid
+        if (target.aid === null) {
+          throw new OpsdeckError('READ_FAILED', `作品 ${bvid} 没有 aid，无法打开编辑页。`)
+        }
+        if (description !== undefined) {
+          const scenario = scenarioForVisibility(target.onlySelf === 1 ? 'self' : 'public')
+          assertPublishTextAllowed(description, scenario, '简介')
+        }
 
-      let page = await openEditPage(channel, bvid, target.aid)
-      record.stateBefore = await page.snapshot()
+        currentStage = 'open-edit'
+        let page = await openEditPage(channel, bvid, target.aid)
+        record.stateBefore = await page.snapshot()
 
-      if (description !== undefined) {
-        const stepStarted = Date.now()
-        await page.setDescription(description)
-        record.steps.push({ field: 'description', seconds: secondsSince(stepStarted) })
-        onStep?.(record.steps.at(-1) as EditStep)
-      }
-      if (cover !== undefined) {
-        const stepStarted = Date.now()
-        await page.replaceCover(stageFileForBrowser(cover))
-        record.steps.push({ field: 'cover', seconds: secondsSince(stepStarted) })
-        onStep?.(record.steps.at(-1) as EditStep)
-      }
+        currentStage = 'fill'
+        if (cover !== undefined) sideEffect = true
+        if (description !== undefined) {
+          const stepStarted = Date.now()
+          await page.setDescription(description)
+          record.steps.push({ field: 'description', seconds: secondsSince(stepStarted) })
+          onStep?.(record.steps.at(-1) as EditStep)
+        }
+        if (cover !== undefined) {
+          const stepStarted = Date.now()
+          await page.replaceCover(stageFileForBrowser(cover))
+          record.steps.push({ field: 'cover', seconds: secondsSince(stepStarted) })
+          onStep?.(record.steps.at(-1) as EditStep)
+        }
 
-      record.stateAfterFill = await page.snapshot()
-      await page.submit()
-      const saveResult = await page.waitSubmitResult()
-      record.saveMarker = saveResult.marker
+        record.stateAfterFill = await page.snapshot()
+        currentStage = 'submit'
+        sideEffect = true
+        await page.submit()
+        const saveResult = await page.waitSubmitResult()
+        record.saveMarker = saveResult.marker
 
-      const afterRows = await readArchives(channel, { navigate: false })
-      record.archiveAfter = afterRows.find((row) => row.bvid === bvid) ?? null
+        currentStage = 'post-check'
 
-      // 保存后重开编辑页读一次，确认改动真的落库。
-      page = await openEditPage(channel, bvid, target.aid)
-      const saved = await page.snapshot()
-      record.stateAfterSave = saved
-      if (description !== undefined && saved.description.trim() !== description.trim()) {
-        throw new OpsdeckError('EDIT_SAVE_FAILED', '保存后简介不是期望的内容。')
-      }
-      if (cover !== undefined && saved.coverUrl === record.stateBefore.coverUrl) {
-        throw new OpsdeckError('EDIT_SAVE_FAILED', '保存后封面没有变。')
+        const afterRows = await readArchives(channel, { navigate: false })
+        record.archiveAfter = afterRows.find((row) => row.bvid === bvid) ?? null
+
+        // 保存后重开编辑页读一次，确认改动真的落库。
+        page = await openEditPage(channel, bvid, target.aid)
+        const saved = await page.snapshot()
+        record.stateAfterSave = saved
+        if (description !== undefined && saved.description.trim() !== description.trim()) {
+          throw new OpsdeckError('EDIT_SAVE_FAILED', '保存后简介不是期望的内容。')
+        }
+        if (cover !== undefined && saved.coverUrl === record.stateBefore.coverUrl) {
+          throw new OpsdeckError('EDIT_SAVE_FAILED', '保存后封面没有变。')
+        }
+        record.failedStage = null
+        record.mayHaveSiteSideEffect = sideEffect
+      } catch (error) {
+        record.failedStage = isOpsdeckError(error) && error.failedStage !== undefined ? error.failedStage : currentStage
+        record.mayHaveSiteSideEffect =
+          isOpsdeckError(error) && error.mayHaveSiteSideEffect !== undefined ? error.mayHaveSiteSideEffect : sideEffect
+        throw withErrorContext(error, {
+          failedStage: record.failedStage,
+          mayHaveSiteSideEffect: record.mayHaveSiteSideEffect,
+        })
       }
     },
   })

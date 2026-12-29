@@ -44,15 +44,47 @@ const PublishSectionSchema = z.object({
   at: z.string().optional(),
 })
 
+const UpstreamSectionSchema = z.object({
+  producer: z.literal('trans_app'),
+  meta_file: z.string().min(1),
+  video_file: z.string().min(1),
+  book_name: z.string().min(1),
+  target_lang: z.string().min(1),
+  product_line: z.string().min(1),
+  chapter_start: z.number().int().positive(),
+  chapter_end: z.number().int().positive(),
+  tier: z.enum(['S', 'A', 'B', 'C', 'D']),
+  voice_gender: z.enum(['男声', '女声']),
+  meta_generated_at: z.string().min(1),
+  meta_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+})
+
 const PublishConfigSchema = z.object({
   account: z.object({ id: z.string().optional() }).optional(),
   files: FileSectionSchema,
   form: FormSectionSchema,
   publish: PublishSectionSchema,
+  upstream: UpstreamSectionSchema.optional(),
 })
 
 export type Visibility = 'public' | 'self'
 export type PublishMode = 'now' | 'schedule'
+
+/** 投稿配置的上游溯源段。由 opsdeck prepare 写入，指向 trans_app 定稿产物。 */
+export interface PublishUpstream {
+  producer: 'trans_app'
+  metaFile: string
+  videoFile: string
+  bookName: string
+  targetLang: string
+  productLine: string
+  chapterStart: number
+  chapterEnd: number
+  tier: 'S' | 'A' | 'B' | 'C' | 'D'
+  voiceGender: '男声' | '女声'
+  metaGeneratedAt: string
+  metaSha256: string
+}
 
 export interface PublishConfig {
   /** 配置文件自身的绝对路径。 */
@@ -70,6 +102,36 @@ export interface PublishConfig {
   publishMode: PublishMode
   /** 秒级时间戳。`mode = "now"` 时为 null。 */
   scheduleAt: number | null
+  /** 上游溯源段；旧配置没有这一节时为 null。 */
+  upstream: PublishUpstream | null
+}
+
+
+/** 只读取投稿配置的账号与视频路径（不校验定时时间），供账本/队列定位主键使用。 */
+export function loadPublishConfigIdentity(path: string): { account: string; videoPath: string } {
+  const source = resolve(path.replace(/^~\//, `${homedir()}/`))
+  if (!existsSync(source)) {
+    throw configError(`投稿配置不存在：${source}`, 'CONFIG_NOT_FOUND')
+  }
+  const raw = readToml(source)
+  const parsed = PublishConfigSchema.safeParse(raw)
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(根)'}：${issue.message}`)
+      .join('\n')
+    throw configError(`投稿配置不合法：\n${issues}`)
+  }
+  const account = parsed.data.account?.id ?? DEFAULT_ACCOUNT
+  if (!isAccountName(account)) {
+    throw configError(`账号名只允许小写字母、数字、下划线与连字符：${JSON.stringify(account)}`)
+  }
+  if (parsed.data.files.videos.length !== 1) {
+    throw configError(`files.videos 必须恰好 1 个，收到 ${parsed.data.files.videos.length} 个。多 P 投稿还没实现。`)
+  }
+  const baseDir = dirname(source)
+  const videoPath = resolveConfigPath(parsed.data.files.videos[0] ?? '', baseDir)
+  requireReadableFile(videoPath, 'files.videos')
+  return { account, videoPath }
 }
 
 export function loadPublishConfig(path: string, now: number = Date.now()): PublishConfig {
@@ -140,6 +202,7 @@ export function loadPublishConfig(path: string, now: number = Date.now()): Publi
   }
 
   const scheduleAt = resolveSchedule(config.publish, now)
+  const upstream = resolveUpstream(config.upstream)
 
   return {
     source,
@@ -154,6 +217,7 @@ export function loadPublishConfig(path: string, now: number = Date.now()): Publi
     visibility: config.publish.visibility,
     publishMode: config.publish.mode,
     scheduleAt,
+    upstream,
   }
 }
 
@@ -220,4 +284,27 @@ function resolveSchedule(section: { mode: PublishMode; at?: string | undefined }
     throw configError(`定时发布最晚 15 天，收到 ${at}（北京时间）。`)
   }
   return moment
+}
+
+function resolveUpstream(
+  section: z.infer<typeof UpstreamSectionSchema> | undefined,
+): PublishUpstream | null {
+  if (section === undefined) return null
+  if (section.chapter_start > section.chapter_end) {
+    throw configError('upstream.chapter_start 不能大于 upstream.chapter_end。')
+  }
+  return {
+    producer: section.producer,
+    metaFile: section.meta_file,
+    videoFile: section.video_file,
+    bookName: section.book_name,
+    targetLang: section.target_lang,
+    productLine: section.product_line,
+    chapterStart: section.chapter_start,
+    chapterEnd: section.chapter_end,
+    tier: section.tier,
+    voiceGender: section.voice_gender,
+    metaGeneratedAt: section.meta_generated_at,
+    metaSha256: section.meta_sha256,
+  }
 }
