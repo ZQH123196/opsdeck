@@ -3,7 +3,7 @@
 import type { Command } from 'commander'
 
 import { runComment } from '../../flows/comment.js'
-import { DEFAULT_ACCOUNT, type GlobalOptions } from '../options.js'
+import { DEFAULT_ACCOUNT, parseCount, type GlobalOptions } from '../options.js'
 import { formatFields, printJson, printLine } from '../output.js'
 
 interface CommentCommandOptions {
@@ -11,7 +11,9 @@ interface CommentCommandOptions {
   read?: boolean
   pin?: boolean
   pinMatch?: string
+  delete?: boolean
   deleteMatch?: string
+  rpid?: string
 }
 
 export function registerCommentCommands(program: Command): void {
@@ -20,13 +22,16 @@ export function registerCommentCommands(program: Command): void {
     .description('在作品页发评论、读评论、置顶、删除。全部走浏览器界面。')
     .argument('<bvid>', '作品 BV 号')
     .option('--text <正文>', '评论正文')
-    .option('--read', '只读评论，不发送')
-    .option('--pin', '发送后置顶这条评论')
-    .option('--pin-match <片段>', '置顶正文含该片段的评论，不发送新评论')
-    .option('--delete-match <片段>', '删除正文含该片段的评论')
+    .option('--read', '只读评论，不发送，不落写操作 control.json')
+    .option('--pin', '发送后置顶这条评论；与 --rpid 搭配时置顶指定评论，不发送')
+    .option('--pin-match <片段>', '置顶正文含该片段的评论，不发送新评论；命中多条退 2')
+    .option('--delete', '按 --rpid 删除指定评论，不发送')
+    .option('--delete-match <片段>', '删除正文含该片段的评论；命中多条退 2')
+    .option('--rpid <id>', '按 rpid 精确指定目标评论；与片段匹配互斥，配 --pin 或 --delete')
     .action(async (bvid: string, options: CommentCommandOptions, command: Command) => {
       const global = command.parent?.opts<GlobalOptions>() ?? {}
       const account = global.account ?? DEFAULT_ACCOUNT
+      const rpid = options.rpid === undefined ? undefined : parseCount(options.rpid, '--rpid')
       const record = await runComment({
         bvid,
         account,
@@ -34,7 +39,9 @@ export function registerCommentCommands(program: Command): void {
         ...(options.read === true ? { readOnly: true } : {}),
         ...(options.pin === true ? { pin: true } : {}),
         ...(options.pinMatch === undefined ? {} : { pinMatch: options.pinMatch }),
+        ...(options.delete === true ? { delete: true } : {}),
         ...(options.deleteMatch === undefined ? {} : { deleteMatch: options.deleteMatch }),
+        ...(rpid === undefined ? {} : { rpid }),
       })
       if (global.json) {
         printJson(record)

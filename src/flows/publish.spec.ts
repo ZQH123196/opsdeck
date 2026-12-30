@@ -172,6 +172,11 @@ describe('assertReadyToSubmit 封面与定时一致性', () => {
     expect(() => assertReadyToSubmit(sampleSnapshot({ coverUrl: 'https://example.invalid/auto-cover.jpg' }), config)).not.toThrow()
   })
 
+  it('配置不指定封面时不做封面非空断言', () => {
+    const config: PublishConfig = { ...sampleConfig(), cover: null }
+    expect(() => assertReadyToSubmit(sampleSnapshot({ coverUrl: null }), config)).not.toThrow()
+  })
+
   it('立即投稿时定时开关必须关闭且没有定时时间', () => {
     expect(() => assertReadyToSubmit(sampleSnapshot({ scheduleActive: true }), sampleConfig())).toThrow(/定时开关/)
     expect(() =>

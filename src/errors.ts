@@ -37,6 +37,7 @@ export type OpsdeckErrorCode =
   | 'EDIT_SAVE_FAILED'
   | 'COMMENT_POST_FAILED'
   | 'COMMENT_TARGET_NOT_FOUND'
+  | 'COMMENT_TARGET_AMBIGUOUS'
   | 'COMMENT_DELETE_FAILED'
   | 'REPLY_POST_FAILED'
   | 'READ_FAILED'
@@ -134,6 +135,8 @@ function defaultHint(error: OpsdeckError): string {
       return '核对提交响应与站点状态；如已请求投递，先到创作中心确认是否已生成作品，不要直接重投。'
     case 'PUBLISH_UNCONFIRMED':
       return '提交请求可能已经发出。先到创作中心核对，不要直接重投。'
+    case 'COMMENT_TARGET_AMBIGUOUS':
+      return '用 --rpid <id> 精确指定目标评论后重试；不要盲选第一条。'
     case 'HUMAN_REQUIRED':
       return '按原因人工处理后再重试；不要在需要人工时循环重试。'
     default:

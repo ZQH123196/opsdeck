@@ -41,7 +41,8 @@ export interface WriteFlowInput<TRecord extends RunRecord & { runDir: string | n
   readonly account: string
   readonly keepPage: boolean
   readonly createRecord: (startedAt: string) => TRecord
-  readonly control: (chromeVersion: string | null) => ControlInput
+  /** 控制文件输入；null 表示这次操作不落写操作 control.json（例如纯读诊断）。 */
+  readonly control: ((chromeVersion: string | null) => ControlInput) | null
   readonly run: (context: WriteFlowContext<TRecord>) => Promise<void>
   readonly deps?: WriteFlowDeps | undefined
 }
@@ -92,8 +93,13 @@ export async function runWriteFlow<TRecord extends RunRecord & { runDir: string 
     record.seconds = secondsSince(startedAtMilliseconds, finishedAtMilliseconds)
     // 落记录与关标签页各自兜住异常：任何一个失败都不能盖掉真正的业务错误。
     try {
+      const control = input.control === null ? null : input.control(version)
+      if (control === null) {
+        record.controlFile = null
+        record.controlError = null
+      }
       record.runDir = persist(record, {
-        control: input.control(version),
+        ...(control === null ? {} : { control }),
         ...(deps.controlDeps === undefined ? {} : { controlDeps: deps.controlDeps }),
       })
     } catch (error) {

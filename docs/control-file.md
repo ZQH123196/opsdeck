@@ -27,7 +27,7 @@
 覆盖范围：
 
 - 命令面四个写操作流程（`upload`、`edit`、`comment`、`reply`）都会落控制文件。
-- `comment --read` 复用 comment 流程，也落一份，`params.readOnly = true`。
+- `comment --read` 是纯读诊断，只落 `record.json`，不落写操作 `control.json`；`record.controlFile` 为 `null`。
 - 内嵌 MCP 灵活路径：命令内部的 `OPSDECK_MCP=1` 仍只在对应运行目录落调用日志；独立 `opsdeck mcp` 子命令会落会话级 `control.json`。
 
 ## 3. 格式（schemaVersion 1）
@@ -159,8 +159,8 @@
 |---|---|
 | `publish` | 投稿配置摘要：`source`、`account`、`videos`、`cover`、`title`、`partition`、`declaration`、`tags`、`description`、`visibility`、`publishMode`、`scheduleAt`、`upstream` |
 | `edit` | `bvid`、`account`、`description`、`cover` |
-| `comment` | `bvid`、`account`、`text`、`readOnly`、`pin`、`pinMatch`、`deleteMatch` |
-| `reply` | `bvid`、`account`、`match`、`text` |
+| `comment` | `bvid`、`account`、`text`、`readOnly`、`pin`、`pinMatch`、`delete`、`deleteMatch`、`rpid` |
+| `reply` | `bvid`、`account`、`match`、`rpid`、`text` |
 
 脱敏口径（与 trans_app provenance 的敏感键判定一致）：
 

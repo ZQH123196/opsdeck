@@ -4,7 +4,7 @@
  * 判据：流程只负责顺序与记录；异常时记录必落盘，keepPage 只关通道不关页。
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,11 +13,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const pageState = vi.hoisted(() => ({
   comment: {
     list: [] as string[],
+    rpids: [] as Array<number | null>,
     replyVisible: true,
     count: null as number | null,
     postError: null as Error | null,
     postResult: { ok: true, text: '', rpid: 1, toast: null, needCaptcha: false },
     pinnedCalls: 0,
+    pinnedTargets: [] as string[],
+    deletedTargets: [] as string[],
+    replyTargets: [] as string[],
   },
   edit: {
     description: '新简介',
@@ -50,22 +54,38 @@ vi.mock('../page/comment-box.js', async () => {
     async allTexts(): Promise<string[]> {
       return pageState.comment.list
     }
+    async listEntries(): Promise<Array<{ rpid: number | null; text: string }>> {
+      return pageState.comment.list.map((text, index) => ({
+        rpid: pageState.comment.rpids[index] ?? null,
+        text,
+      }))
+    }
     async count(): Promise<number | null> {
       return pageState.comment.count
     }
     async post(text: string): Promise<typeof pageState.comment.postResult> {
       if (pageState.comment.postError !== null) throw pageState.comment.postError
+      pageState.comment.list = [...pageState.comment.list, text]
       return { ...pageState.comment.postResult, text }
     }
-    async pin(): Promise<void> {
+    async pin(target: string | { rpid: number | null; text: string }): Promise<void> {
       pageState.comment.pinnedCalls += 1
+      pageState.comment.pinnedTargets.push(typeof target === 'string' ? target : target.text)
     }
-    async delete(contains: string): Promise<{ deleted: string; count: number | null }> {
-      pageState.comment.list = pageState.comment.list.filter((row) => !row.includes(contains))
-      return { deleted: contains, count: pageState.comment.count }
+    async delete(
+      target: string | { rpid: number | null; text: string },
+    ): Promise<{ deleted: string; count: number | null }> {
+      const text = typeof target === 'string' ? target : target.text
+      pageState.comment.deletedTargets.push(text)
+      pageState.comment.list = pageState.comment.list.filter((row) => row !== text)
+      return { deleted: text, count: pageState.comment.count }
     }
-    async reply(_contains: string, text: string): Promise<typeof pageState.comment.postResult> {
+    async reply(
+      target: string | { rpid: number | null; text: string },
+      text: string,
+    ): Promise<typeof pageState.comment.postResult> {
       if (pageState.comment.postError !== null) throw pageState.comment.postError
+      pageState.comment.replyTargets.push(typeof target === 'string' ? target : target.text)
       const replyRow = text.split('\n')[0] ?? ''
       if (pageState.comment.replyVisible) {
         pageState.comment.list = [...pageState.comment.list, replyRow]
@@ -156,11 +176,15 @@ afterEach(() => {
   }
   pageState.comment = {
     list: [],
+    rpids: [],
     replyVisible: true,
     count: null,
     postError: null,
     postResult: { ok: true, text: '', rpid: 1, toast: null, needCaptcha: false },
     pinnedCalls: 0,
+    pinnedTargets: [],
+    deletedTargets: [],
+    replyTargets: [],
   }
   pageState.edit = {
     description: '新简介',
@@ -240,13 +264,18 @@ function makeDeps(): WriteFlowDeps {
   }
 }
 
-function currentRecord(): Record<string, unknown> {
+function currentRunDir(): string {
   const home = process.env['OPSDECK_HOME'] ?? ''
   const kinds = readdirSync(join(home, 'runs'))
   const kind = kinds[0] ?? ''
   const stamps = readdirSync(join(home, 'runs', kind))
   const stamp = stamps.at(-1) ?? ''
-  return JSON.parse(readFileSync(join(home, 'runs', kind, stamp, 'record.json'), 'utf8')) as Record<string, unknown>
+  return join(home, 'runs', kind, stamp)
+}
+
+function currentRecord(): Record<string, unknown> {
+  const runDir = currentRunDir()
+  return JSON.parse(readFileSync(join(runDir, 'record.json'), 'utf8')) as Record<string, unknown>
 }
 
 describe('评论流程', () => {
@@ -261,6 +290,9 @@ describe('评论流程', () => {
     expect(record.after).toEqual(two)
     expect(record.afterCount).toBe(2)
     expect(record.runDir).not.toBeNull()
+    expect(record.controlFile).toBeNull()
+    expect(existsSync(join(currentRunDir(), 'control.json'))).toBe(false)
+    expect(existsSync(join(currentRunDir(), 'record.json'))).toBe(true)
   })
 
   it('发评论失败时错误码写进运行记录且照常落盘', async () => {
@@ -288,7 +320,7 @@ describe('评论流程', () => {
     expect(record.ok).toBe(true)
     expect(record.pinned).toBe('作品不错。')
     expect(pageState.comment.pinnedCalls).toBe(1)
-    expect(record.after).toEqual(['已有评论'])
+    expect(record.after).toEqual(['已有评论', '作品不错。'])
   })
 
   it('删除后列表核对按全量列表判', async () => {
@@ -297,9 +329,96 @@ describe('评论流程', () => {
     pageState.comment.count = 1
     const record = await runComment({ bvid: 'BV1xx411c7mD', deleteMatch: '要删的', deps: makeDeps() })
     expect(record.ok).toBe(true)
-    expect(record.deleted).toBe('要删的')
+    expect(record.deleted).toBe('要删的评论')
     expect(record.before).toEqual(['要删的评论', '保留的评论'])
     expect(record.after).toEqual(['保留的评论'])
+  })
+
+  it('置顶片段命中多条时退 2、列出候选 rpid，不置顶任何一条', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条', '无关评论']
+    pageState.comment.rpids = [101, 102, 103]
+    let caught: unknown
+    try {
+      await runComment({ bvid: 'BV1xx411c7mD', pinMatch: '重复片段', deps: makeDeps() })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'COMMENT_TARGET_AMBIGUOUS', exitCode: 2 })
+    expect((caught as Error).message).toMatch(/rpid=101/)
+    expect((caught as Error).message).toMatch(/rpid=102/)
+    expect(pageState.comment.pinnedCalls).toBe(0)
+    expect(currentRecord()['errorCode']).toBe('COMMENT_TARGET_AMBIGUOUS')
+  })
+
+  it('置顶按 rpid 精确定位重复文本中的指定评论', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条']
+    pageState.comment.rpids = [101, 102]
+    const record = await runComment({
+      bvid: 'BV1xx411c7mD',
+      pin: true,
+      rpid: 102,
+      deps: makeDeps(),
+    })
+    expect(record.ok).toBe(true)
+    expect(record.targetRpid).toBe(102)
+    expect(pageState.comment.pinnedCalls).toBe(1)
+    expect(pageState.comment.pinnedTargets).toEqual(['重复片段 第二条'])
+  })
+
+  it('删除片段命中多条时退 2 且不执行删除', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条']
+    pageState.comment.rpids = [101, 102]
+    await expect(
+      runComment({ bvid: 'BV1xx411c7mD', deleteMatch: '重复片段', deps: makeDeps() }),
+    ).rejects.toMatchObject({ code: 'COMMENT_TARGET_AMBIGUOUS', exitCode: 2 })
+    expect(pageState.comment.deletedTargets).toEqual([])
+    expect(pageState.comment.list).toEqual(['重复片段 第一条', '重复片段 第二条'])
+  })
+
+  it('删除按 rpid 精确定位后只删目标', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条']
+    pageState.comment.rpids = [101, 102]
+    const record = await runComment({
+      bvid: 'BV1xx411c7mD',
+      delete: true,
+      rpid: 101,
+      deps: makeDeps(),
+    })
+    expect(record.ok).toBe(true)
+    expect(record.targetRpid).toBe(101)
+    expect(pageState.comment.deletedTargets).toEqual(['重复片段 第一条'])
+    expect(pageState.comment.list).toEqual(['重复片段 第二条'])
+  })
+
+  it('全量列表匹配不受前 12 条截断影响', async () => {
+    makeHome()
+    pageState.comment.list = Array.from({ length: 20 }, (_, index) => `第${index + 1}条评论`)
+    pageState.comment.rpids = Array.from({ length: 20 }, (_, index) => 500 + index)
+    const record = await runComment({
+      bvid: 'BV1xx411c7mD',
+      pinMatch: '第18条评论',
+      deps: makeDeps(),
+    })
+    expect(record.ok).toBe(true)
+    expect(record.targetRpid).toBe(517)
+    expect(pageState.comment.pinnedTargets).toEqual(['第18条评论'])
+  })
+
+  it('rpid 与片段匹配互斥，参数不合法时不落记录', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条']
+    pageState.comment.rpids = [101]
+    await expect(
+      runComment({ bvid: 'BV1xx411c7mD', pinMatch: '重复片段', rpid: 101, deps: makeDeps() }),
+    ).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2 })
+    await expect(
+      runComment({ bvid: 'BV1xx411c7mD', delete: true, deps: makeDeps() }),
+    ).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2 })
+    expect(() => currentRecord()).toThrow()
   })
 
   it('参数不合法时不落记录', async () => {
@@ -345,6 +464,49 @@ describe('回复流程', () => {
     expect(record.appeared).toBe(true)
     expect(record.after).toEqual(['目标评论', '回复正文。'])
     expect(record.runDir).not.toBeNull()
+  })
+
+  it('回复片段命中多条时退 2，不调用回复', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条']
+    pageState.comment.rpids = [101, 102]
+    await expect(
+      runReply({ bvid: 'BV1xx411c7mD', match: '重复片段', text: '回复正文。', deps: makeDeps() }),
+    ).rejects.toMatchObject({ code: 'COMMENT_TARGET_AMBIGUOUS', exitCode: 2 })
+    expect(pageState.comment.replyTargets).toEqual([])
+    expect(currentRecord()['errorCode']).toBe('COMMENT_TARGET_AMBIGUOUS')
+  })
+
+  it('回复按 rpid 精确定位重复文本中的指定评论', async () => {
+    makeHome()
+    pageState.comment.list = ['重复片段 第一条', '重复片段 第二条']
+    pageState.comment.rpids = [101, 102]
+    const record = await runReply({
+      bvid: 'BV1xx411c7mD',
+      rpid: 102,
+      text: '回复正文。',
+      deps: makeDeps(),
+    })
+    expect(record.ok).toBe(true)
+    expect(record.targetRpid).toBe(102)
+    expect(pageState.comment.replyTargets).toEqual(['重复片段 第二条'])
+  })
+
+  it('--match 与 --rpid 互斥且二选一必填', async () => {
+    makeHome()
+    await expect(
+      runReply({ bvid: 'BV1xx411c7mD', text: '回复正文。', deps: makeDeps() }),
+    ).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2 })
+    await expect(
+      runReply({
+        bvid: 'BV1xx411c7mD',
+        match: '目标评论',
+        rpid: 101,
+        text: '回复正文。',
+        deps: makeDeps(),
+      }),
+    ).rejects.toMatchObject({ code: 'CONFIG_INVALID', exitCode: 2 })
+    expect(() => currentRecord()).toThrow()
   })
 
   it('正文为空退 2，不开页不落记录', async () => {

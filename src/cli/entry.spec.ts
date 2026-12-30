@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
@@ -31,5 +31,16 @@ describe.skipIf(!existsSync(mainPath))('构建产物入口', () => {
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  it('MCP SDK 子路径 ESM 模块在当前 Node 下可直接加载', () => {
+    const mcpModulePath = fileURLToPath(new URL('../../dist/console/mcp-embed.js', import.meta.url))
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(mcpModulePath).href)})`],
+      { encoding: 'utf8', timeout: 20_000 },
+    )
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
   })
 })

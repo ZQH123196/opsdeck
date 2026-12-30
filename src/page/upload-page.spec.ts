@@ -79,18 +79,22 @@ beforeEach(() => {
 let draftPresent = false
 let clickedDiscard = false
 
+type TagFallbackMode = 'ok' | 'fail' | 'silent'
+
 interface TagHarness {
   tags: string[]
   events: string[]
-  fallbackOk: boolean
+  fallbackOk: TagFallbackMode
+  domFallback: boolean
   channel: ConsoleChannel
 }
 
-function makeTagHarness(initial: string[], fallbackOk = true): TagHarness {
+function makeTagHarness(initial: string[], fallbackOk: TagFallbackMode = 'ok', domFallback = false): TagHarness {
   const state: TagHarness = {
     tags: [...initial],
     events: [],
     fallbackOk,
+    domFallback,
     channel: null as unknown as ConsoleChannel,
   }
   const channel = {
@@ -127,7 +131,16 @@ function makeTagHarness(initial: string[], fallbackOk = true): TagHarness {
       if (addMatch !== null) {
         const tag = JSON.parse(addMatch[1] ?? '""') as string
         state.events.push(`add:${tag}`)
-        if (!state.fallbackOk) return { ok: false, reason: 'setCustomTag 返回 false' }
+        if (state.fallbackOk === 'fail') return { ok: false, reason: 'setCustomTag 返回 false' }
+        if (state.fallbackOk === 'silent') return { ok: true }
+        if (!state.tags.includes(tag)) state.tags.push(tag)
+        return { ok: true }
+      }
+      const domMatch = /setter\.call\(input, ("(?:[^"\\]|\\.)*")\)/.exec(expression)
+      if (domMatch !== null && expression.includes('KeyboardEvent')) {
+        const tag = JSON.parse(domMatch[1] ?? '""') as string
+        state.events.push(`dom-add:${tag}`)
+        if (!state.domFallback) return { ok: false, reason: 'DOM 聚焦回车失败' }
         if (!state.tags.includes(tag)) state.tags.push(tag)
         return { ok: true }
       }
@@ -172,7 +185,7 @@ describe('setTags', () => {
   })
 
   it('setCustomTag 返回失败时显式报错，不静默吞掉', async () => {
-    const harness = makeTagHarness(['推荐一'], false)
+    const harness = makeTagHarness(['推荐一'], 'fail')
     const page = new UploadPage(harness.channel)
     let caught: unknown
     try {
@@ -183,6 +196,28 @@ describe('setTags', () => {
     expect(caught).toBeInstanceOf(OpsdeckError)
     expect(caught).toMatchObject({ code: 'FIELD_WRITE_FAILED', exitCode: 1 })
     expect((caught as Error).message).toMatch(/setCustomTag 返回 false/)
+  })
+
+  it('setCustomTag 返回成功但没落标签时继续兜底，最终仍写不进去就明确报错', async () => {
+    const harness = makeTagHarness(['推荐一'], 'silent')
+    const page = new UploadPage(harness.channel)
+    let caught: unknown
+    try {
+      await page.setTags(['配置A'])
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(OpsdeckError)
+    expect(caught).toMatchObject({ code: 'FIELD_WRITE_FAILED', exitCode: 1 })
+    expect((caught as Error).message).toMatch(/setCustomTag 返回成功但回读不到/)
+  })
+
+  it('setCustomTag 不可用时退回 DOM 聚焦输入加回车并回读校验', async () => {
+    const harness = makeTagHarness(['推荐一'], 'fail', true)
+    const page = new UploadPage(harness.channel)
+    await page.setTags(['配置A'])
+    expect(harness.tags).toContain('配置A')
+    expect(harness.events).toContain('dom-add:配置A')
   })
 })
 

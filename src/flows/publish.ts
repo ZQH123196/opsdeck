@@ -476,11 +476,11 @@ export function assertReadyToSubmit(state: FormSnapshot, config: PublishConfig):
   if (expectedTags !== actualTags) {
     throw fieldWriteError(`提交前标签回读不一致：期望 ${config.tags.join(',')}，实际 ${state.tags.join(',')}`)
   }
-  if (state.coverUrl === null || state.coverUrl.trim() === '') {
-    throw humanRequiredError('提交前封面为空：没有读到封面地址，不能提交。', {
+  if (config.cover !== null && (state.coverUrl === null || state.coverUrl.trim() === '')) {
+    throw humanRequiredError('提交前封面为空：配置指定了封面，但没有读到封面地址，不能提交。', {
       failedStage: 'fill',
       mayHaveSiteSideEffect: true,
-      hint: '在配置中指定成品带标题封面，或确认站点已抽帧成功后再重试；不要直接提交。',
+      hint: '确认站点已接受配置指定封面后再重试；不要直接提交。',
     })
   }
   if (config.publishMode === 'now') {

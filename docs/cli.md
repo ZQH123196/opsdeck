@@ -79,18 +79,21 @@ opsdeck edit <bvid> [--desc <文本>] [--desc-file <文件>] [--cover <图片>]
 ```
 opsdeck comment <bvid> [--text <正文>] [--read]
                         [--pin] [--pin-match <片段>]
-                        [--delete-match <片段>]
+                        [--delete] [--delete-match <片段>]
+                        [--rpid <id>]
 ```
 
 | 用法 | 行为 |
 |---|---|
-| `--read` | 只读，列出评论与条数 |
+| `--read` | 只读，列出评论与条数；不落写操作 `control.json` |
 | `--text` | 发一条顶层评论 |
 | `--text --pin` | 发完再置顶 |
-| `--pin-match <片段>` | 不发送，只置顶正文含该片段的评论 |
-| `--delete-match <片段>` | 删除正文含该片段的评论 |
+| `--pin-match <片段>` | 不发送，只置顶正文含该片段的评论；命中多条退 2 |
+| `--delete-match <片段>` | 删除正文含该片段的评论；命中多条退 2 |
+| `--pin --rpid <id>` | 不发送，置顶 rpid 指定的评论 |
+| `--delete --rpid <id>` | 删除 rpid 指定的评论 |
 
-删除与置顶只认第一个匹配。匹配不到退 2：需要人工确认评论是否已不在。
+片段匹配基于全量评论列表，不会截断，也不会盲选第一条：命中 0 条退 2；命中 2 条及以上退 2，并列出候选正文片段与 `rpid`，提示改用 `--rpid <id>` 精确指定。`--rpid` 与 `--pin-match` / `--delete-match` / `--text` 互斥；配 `--pin` 或 `--delete` 使用。命中多条时不修改任何评论；参数不合法时不打开浏览器。
 
 `--text` 会先过公开文字策略：只谈作品，不谈账号自己。命中禁用词退 2，不打开浏览器。见 `docs/content-policy.md`。
 
@@ -98,13 +101,13 @@ opsdeck comment <bvid> [--text <正文>] [--read]
 
 ### 2.7 `reply`
 
-在指定评论下回复。回复对象按正文片段匹配。
+在指定评论下回复。回复对象按正文片段或 `rpid` 精确匹配。
 
 ```
-opsdeck reply <bvid> --match <片段> --text <正文>
+opsdeck reply <bvid> (--match <片段> | --rpid <id>) --text <正文>
 ```
 
-正文同样先过公开文字策略。
+`--match` 与 `--rpid` 二选一且互斥。片段匹配基于全量评论列表：命中 0 条退 2；命中 2 条及以上退 2，并列出候选正文片段与 `rpid`。正文同样先过公开文字策略。
 
 ### 2.8 `video`
 

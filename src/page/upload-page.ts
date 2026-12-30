@@ -360,7 +360,8 @@ export class UploadPage {
     }
     const state = await this.snapshot()
     if (state.tags.includes(tag)) return
-    // 键盘路径没成，改走组件自己的添加方法。
+    const reasons: string[] = []
+    // 键盘路径没成，改走组件自己的添加方法。返回值与回读都要检查，不能静默成功。
     const applied = await this.channel.evaluate(`(() => {
   const vueNodes = [...document.querySelectorAll('*')].map(el => el.__vue__).filter(Boolean);
   const vm = vueNodes.find(item => typeof item.setCustomTag === 'function')
@@ -377,14 +378,37 @@ export class UploadPage {
   }
 })()`)
     const outcome = (applied ?? {}) as Record<string, unknown>
-    if (outcome['ok'] !== true) {
-      throw fieldWriteError(`标签「${tag}」没写进去：${readString(outcome['reason']) || 'setCustomTag 调用失败'}`)
+    if (outcome['ok'] === true) {
+      await sleep(1_000)
+      const after = await this.snapshot()
+      if (after.tags.includes(tag)) return
+      reasons.push(`setCustomTag 返回成功但回读不到，当前 ${after.tags.join(',') || '空'}`)
+    } else {
+      reasons.push(readString(outcome['reason']) || 'setCustomTag 调用失败')
     }
-    await sleep(1_000)
-    const after = await this.snapshot()
-    if (!after.tags.includes(tag)) {
-      throw fieldWriteError(`标签「${tag}」已调用 setCustomTag 但回读不到。当前 ${after.tags.join(',')}`)
+    // 组件方法不可用或没生效时，再走一次 DOM 聚焦输入加回车。
+    const focused = await this.channel.evaluate(`(() => {
+  const input = document.querySelector('${TAG_INPUT}');
+  if (!input) return { ok: false, reason: '找不到标签输入框' };
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+  input.focus();
+  if (typeof setter === 'function') setter.call(input, ${JSON.stringify(tag)});
+  else input.value = ${JSON.stringify(tag)};
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  return { ok: true };
+})()`)
+    const focusOutcome = (focused ?? {}) as Record<string, unknown>
+    if (focusOutcome['ok'] === true) {
+      await sleep(1_000)
+      const after = await this.snapshot()
+      if (after.tags.includes(tag)) return
+      reasons.push(`DOM 聚焦回车后回读不到，当前 ${after.tags.join(',') || '空'}`)
+    } else {
+      reasons.push(readString(focusOutcome['reason']) || 'DOM 聚焦回车失败')
     }
+    throw fieldWriteError(`标签「${tag}」没写进去：${reasons.join('；')}`)
   }
 
   /** 删掉配置里没有的标签。按名字删，不按位置。 */

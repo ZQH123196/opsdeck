@@ -85,14 +85,13 @@ function scriptedEvaluator(handlers: {
     if (expression.includes('elementFromPoint')) return handlers.landed === undefined ? { tag: 'button', text: '发布' } : handlers.landed
     if (expression.includes('collect(document')) return handlers.point ?? null
     if (expression.includes('bili-comment-action-buttons-renderer')) return handlers.anchor ?? { x: 5, y: 6 }
-    if (expression.includes('threads.find')) {
-      if (expression.includes('const editables')) {
-        return expression.includes('return editor ? (editor.innerText') ? (handlers.typed ?? '回复正文') : (handlers.point ?? { x: 7, y: 8 })
-      }
-      if (expression.includes("el.tagName.toLowerCase() === 'button'")) return handlers.point ?? { x: 9, y: 10 }
-      if (expression.includes('target.click()')) return handlers.action ?? { ok: true, tag: 'span' }
-      return handlers.anchor ?? { x: 5, y: 6 }
+    if (expression.includes('const editables')) {
+      return expression.includes('return editor ? (editor.innerText')
+        ? (handlers.typed ?? '回复正文')
+        : (handlers.point ?? { x: 7, y: 8 })
     }
+    if (expression.includes('const buttons = collect')) return handlers.point ?? { x: 9, y: 10 }
+    if (expression.includes('actionNode.click()')) return handlers.action ?? { ok: true, tag: 'span' }
     if (expression.includes('bili-comment-thread-renderer')) return handlers.list ?? []
     return undefined
   }
@@ -127,6 +126,54 @@ describe('parsePoint', () => {
     expect(parsePoint({ x: '1', y: 2 })).toBeNull()
     expect(parsePoint({ error: 'no-thread' })).toBeNull()
     expect(parsePoint(null)).toBeNull()
+  })
+})
+
+describe('全量列表与 rpid', () => {
+  it('listEntries 读出 rpid 与完整文本，容错非法条目', async () => {
+    const channel = createChannel({
+      evaluate: (expression) => {
+        if (!expression.includes('rpid: rpidOf(thread)')) return []
+        return [
+          { rpid: 123, text: '目标评论' },
+          { rpid: 'bad', text: '无编号评论' },
+          { rpid: 456, text: '' },
+          '纯文本兜底',
+        ]
+      },
+    })
+    const box = new CommentBox(channel)
+    await expect(box.listEntries()).resolves.toEqual([
+      { rpid: 123, text: '目标评论' },
+      { rpid: null, text: '无编号评论' },
+      { rpid: null, text: '纯文本兜底' },
+    ])
+  })
+
+  it('按 rpid 置顶时把 rpid 带进页面卡片定位脚本，不按片段盲选', async () => {
+    let pinned = false
+    const expressions: string[] = []
+    const channel = createChannel({
+      evaluate: (expression) => {
+        expressions.push(expression)
+        if (expression.includes('rpid: rpidOf(thread)')) {
+          return [{ rpid: 123, text: pinned ? '目标评论 取消置顶' : '目标评论' }]
+        }
+        if (expression.includes('actionNode.click()')) {
+          pinned = true
+          return { ok: true, tag: 'span' }
+        }
+        if (expression.includes('const box = findTag')) return true
+        if (expression.includes('collect(document')) return null
+        return undefined
+      },
+    })
+    const box = new CommentBox(channel)
+    box.bvid = 'BV1xx411c7mD'
+    await box.pin({ rpid: 123, text: '目标评论' })
+    expect(pinned).toBe(true)
+    const actionExpression = expressions.find((expression) => expression.includes('actionNode.click()')) ?? ''
+    expect(actionExpression).toContain('"rpid":123')
   })
 })
 
@@ -252,7 +299,7 @@ describe('置顶', () => {
     const list = () => (pinned ? ['评论正文 取消置顶'] : ['评论正文'])
     const channel = createChannel({
       evaluate: (expression) => {
-        if (expression.includes('target.click()')) {
+        if (expression.includes('actionNode.click()')) {
           pinned = true
           return { ok: true, tag: 'span' }
         }
@@ -272,7 +319,7 @@ describe('置顶', () => {
   it('置顶后回读仍没有置顶标记时报需要人工', async () => {
     const channel = createChannel({
       evaluate: (expression) => {
-        if (expression.includes('target.click()')) return { ok: true, tag: 'span' }
+        if (expression.includes('actionNode.click()')) return { ok: true, tag: 'span' }
         if (expression.includes('return threads.map')) return ['评论正文']
         if (expression.includes('const box = findTag')) return true
         if (expression.includes('bili-comment-thread-renderer')) return ['评论正文']

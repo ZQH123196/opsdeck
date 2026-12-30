@@ -63,3 +63,4 @@ opsdeck 把「按配置操作站点」拆成三层：会话层连浏览器，页
 | `docs/refs/playwright/` | Playwright 与 MCP 的地址、锁定版本、反节流开关 |
 | `docs/adr/0001-playwright-browser-channel.md` | 通道为什么换成 Playwright |
 | `docs/adr/0002-embed-playwright-mcp.md` | MCP 为什么嵌入、记录怎么接 |
+| `docs/adr/0003-single-platform-bilibili-scope.md` | 为什么当前只做 B 站单平台、不提前抽多平台适配器 |

@@ -84,7 +84,9 @@ describe('各写操作的控制文件输入', () => {
       readOnly: false,
       pin: true,
       pinMatch: null,
+      delete: false,
       deleteMatch: null,
+      rpid: null,
     })
     expect(input.sources).toBeUndefined()
   })
@@ -98,6 +100,7 @@ describe('各写操作的控制文件输入', () => {
       bvid: 'BV1xx411c7mD',
       account: 'main',
       match: '目标片段',
+      rpid: null,
       text: '回复正文',
     })
   })
